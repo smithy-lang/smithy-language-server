@@ -407,7 +407,9 @@ final class Parser extends SimpleParser {
             return new Syntax.Node.Str(currentLine(), start, strEnd, "");
         }
 
-        while (!isNl() && !eof()) {
+        // A quoted string can span multiple lines (NL is a valid quoted_char per the Smithy
+        // grammar), so scan until the closing quote or EOF rather than stopping at the line end.
+        while (!eof()) {
             if (is('\\')) {
                 // An escape covers the next character, so an escaped quote doesn't
                 // end the string, and an escaped backslash doesn't escape the quote
