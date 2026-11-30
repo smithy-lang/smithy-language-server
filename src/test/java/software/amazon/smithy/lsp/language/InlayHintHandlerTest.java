@@ -187,6 +187,37 @@ public class InlayHintHandlerTest {
     }
 
     @Test
+    public void inlayHintForRangeEndingAtEndOfDocumentWithTrailingNewline() {
+        TextWithPositions model = TextWithPositions.from("""
+                $version: "2"
+                namespace smithy.example
+                operation GetUser {
+                    input :=% {
+                        userId: String
+                    }
+                }
+                %""");
+        var positions = model.positions();
+        List<InlayHint> hints = getInlayHints(model.text(), new Position(0, 0), positions[1]);
+        assertThat(hints, contains(LspMatchers.inlayHint("GetUserInput", positions[0])));
+    }
+
+    @Test
+    public void inlayHintForRangeEndingAtEndOfDocumentWithoutTrailingNewline() {
+        TextWithPositions model = TextWithPositions.from("""
+                $version: "2"
+                namespace smithy.example
+                operation GetUser {
+                    input :=% {
+                        userId: String
+                    }
+                }%""");
+        var positions = model.positions();
+        List<InlayHint> hints = getInlayHints(model.text(), new Position(0, 0), positions[1]);
+        assertThat(hints, contains(LspMatchers.inlayHint("GetUserInput", positions[0])));
+    }
+
+    @Test
     public void inlayHintForInlineOperationPartiallyInRange() {
         TextWithPositions model = TextWithPositions.from("""
                 $version: "2"
