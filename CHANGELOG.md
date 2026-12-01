@@ -6,7 +6,7 @@
 
 * Fixed textDocument/declaration requests failing with an internal error ([#278](https://github.com/smithy-lang/smithy-language-server/pull/278))
 * Fixed inlay hints missing when the requested range ends at the end of the document ([#279](https://github.com/smithy-lang/smithy-language-server/pull/279))
-
+* Fixed diagnostics on an empty Smithy file having a negative end character ([#282](https://github.com/smithy-lang/smithy-language-server/pull/282))
 
 ## 0.10.0 (2026-11-24)
 

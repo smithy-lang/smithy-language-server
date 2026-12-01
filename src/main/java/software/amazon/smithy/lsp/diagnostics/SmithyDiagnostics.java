@@ -132,7 +132,8 @@ public final class SmithyDiagnostics {
                 diagnostic.setCodeDescription(UPDATE_VERSION_DESCRIPTION);
                 return diagnostic;
             } else {
-                int end = smithyFile.document().lineEnd(0);
+                // lineEnd returns -1 for an empty document.
+                int end = Math.max(smithyFile.document().lineEnd(0), 0);
                 Range range = LspAdapter.lineSpan(0, 0, end);
                 return createDiagnostic(range, "You should define a version for your Smithy file", DEFINE_VERSION);
             }
@@ -143,7 +144,8 @@ public final class SmithyDiagnostics {
             if (smithyFile.document() == null) {
                 range = LspAdapter.origin();
             } else {
-                int end = smithyFile.document().lineEnd(0);
+                // lineEnd returns -1 for an empty document.
+                int end = Math.max(smithyFile.document().lineEnd(0), 0);
                 range = LspAdapter.lineSpan(0, 0, end);
             }
 
