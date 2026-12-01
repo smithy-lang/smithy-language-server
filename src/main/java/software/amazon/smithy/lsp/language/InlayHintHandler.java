@@ -75,6 +75,11 @@ public record InlayHintHandler(Document document,
         // Convert the window range into document character index.
         int rangeStartIndex = document.indexOfPosition(hintRange.getStart());
         int rangeEndIndex = document.indexOfPosition(hintRange.getEnd());
+        if (rangeEndIndex < 0) {
+            // indexOfPosition returns -1 for out-of-bounds positions, including the end of the
+            // document, which is a valid range end.
+            rangeEndIndex = document.length();
+        }
         String lastOperationName = "";
         while (iterator.hasNext()) {
             var statement = iterator.next();
