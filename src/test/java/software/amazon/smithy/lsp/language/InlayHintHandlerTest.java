@@ -217,6 +217,39 @@ public class InlayHintHandlerTest {
         assertThat(hints, contains(LspMatchers.inlayHint("GetUserInput", positions[0])));
     }
 
+    private static final String TWO_OPERATIONS = """
+            $version: "2"
+            namespace smithy.example
+            operation GetUser {
+                input := {
+                    userId: String
+                }
+            }
+            operation PutUser {
+                input := {
+                    userId: String
+                }
+            }
+            """;
+
+    @Test
+    public void inlayHintForEmptyRangeAtEndOfDocument() {
+        List<InlayHint> hints = getInlayHints(TWO_OPERATIONS, new Position(12, 0), new Position(12, 0));
+        assertThat(hints, hasSize(0));
+    }
+
+    @Test
+    public void inlayHintForRangePastLastLine() {
+        List<InlayHint> hints = getInlayHints(TWO_OPERATIONS, new Position(50, 0), new Position(50, 0));
+        assertThat(hints, hasSize(0));
+    }
+
+    @Test
+    public void inlayHintForRangeStartPastEndOfLine() {
+        List<InlayHint> hints = getInlayHints(TWO_OPERATIONS, new Position(6, 50), new Position(12, 0));
+        assertThat(hints, contains(LspMatchers.inlayHint("PutUserInput", new Position(8, 12))));
+    }
+
     @Test
     public void inlayHintForInlineOperationPartiallyInRange() {
         TextWithPositions model = TextWithPositions.from("""

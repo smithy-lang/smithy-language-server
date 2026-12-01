@@ -73,13 +73,8 @@ public record InlayHintHandler(Document document,
         ListIterator<Syntax.Statement> iterator = statements.listIterator();
         IOSuffix ioSuffix = getIOSuffix(iterator);
         // Convert the window range into document character index.
-        int rangeStartIndex = document.indexOfPosition(hintRange.getStart());
-        int rangeEndIndex = document.indexOfPosition(hintRange.getEnd());
-        if (rangeEndIndex < 0) {
-            // indexOfPosition returns -1 for out-of-bounds positions, including the end of the
-            // document, which is a valid range end.
-            rangeEndIndex = document.length();
-        }
+        int rangeStartIndex = clampedIndexOf(hintRange.getStart());
+        int rangeEndIndex = clampedIndexOf(hintRange.getEnd());
         String lastOperationName = "";
         while (iterator.hasNext()) {
             var statement = iterator.next();
@@ -109,6 +104,20 @@ public record InlayHintHandler(Document document,
             }
         }
         return inlayHints;
+    }
+
+    private int clampedIndexOf(Position position) {
+        int index = document.indexOfPosition(position);
+        if (index >= 0) {
+            return index;
+        }
+        // Clamp out-of-bounds positions to the document, as the LSP spec does for a
+        // character past the end of a line.
+        int line = position.getLine();
+        if (line >= document.lastLine()) {
+            return document.length();
+        }
+        return document.lineEnd(line);
     }
 
     private record IOSuffix(String inputSuffix, String outputSuffix) {
