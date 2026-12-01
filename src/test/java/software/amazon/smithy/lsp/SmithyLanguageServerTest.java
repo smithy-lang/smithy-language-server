@@ -271,6 +271,38 @@ public class SmithyLanguageServerTest {
     }
 
     @Test
+    public void diagnosticsOnEmptyFile() {
+        TestWorkspace workspace = TestWorkspace.singleModel("");
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        String uri = workspace.getUri("main.smithy");
+        server.didOpen(RequestBuilders.didOpen().uri(uri).text("").build());
+
+        List<Diagnostic> diagnostics = SmithyDiagnostics.getFileDiagnostics(
+                server.getState().findProjectAndFile(uri), server.getMinimumSeverity());
+
+        assertThat(diagnostics.stream().map(d -> d.getCode().getLeft()).toList(),
+                contains(SmithyDiagnostics.DEFINE_VERSION));
+        assertThat(diagnostics.get(0).getRange(), equalTo(LspAdapter.origin()));
+    }
+
+    @Test
+    public void diagnosticsOnEmptyDetachedFile() {
+        TestWorkspace workspace = TestWorkspace.emptyWithDirSource();
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        String uri = workspace.getUri("main.smithy");
+        server.didOpen(RequestBuilders.didOpen().uri(uri).text("").build());
+
+        List<Diagnostic> diagnostics = SmithyDiagnostics.getFileDiagnostics(
+                server.getState().findProjectAndFile(uri), server.getMinimumSeverity());
+
+        assertThat(diagnostics.stream().map(d -> d.getCode().getLeft()).toList(),
+                containsInAnyOrder(SmithyDiagnostics.DEFINE_VERSION, SmithyDiagnostics.DETACHED_FILE));
+        for (Diagnostic diagnostic : diagnostics) {
+            assertThat(diagnostic.getRange(), equalTo(LspAdapter.origin()));
+        }
+    }
+
+    @Test
     public void diagnosticsOnInvalidStructureMember() {
         String model = safeString("""
                 $version: "2"
