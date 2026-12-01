@@ -15,7 +15,7 @@ these steps to install and run smithy-language-server.
 Zips of self-contained smithy-language-server installations for various platforms
 can be downloaded from the [Releases][releases] page. Each zip contains a launch script,
 `bin/smithy-language-server` or `bin/smithy-language-server.bat`, that runs
-smithy-language-server.
+smithy-language-server. Releases and their assets don't change after they're published.
 
 For example, on an ARM Mac:
 
