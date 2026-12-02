@@ -10,6 +10,10 @@
 * Fixed diagnostics on an empty Smithy file having a negative end character ([#282](https://github.com/smithy-lang/smithy-language-server/pull/282))
 * Fixed smithy/selectorCommand returning empty ranges instead of the ranges of shape and member names ([#287](https://github.com/smithy-lang/smithy-language-server/pull/287))
 
+### Other
+
+* Bumped minimum Smithy version to 1.75.1. ([#288](https://github.com/smithy-lang/smithy-language-server/pull/288))
+
 ## 0.10.0 (2026-11-24)
 
 ### Bug fixes
