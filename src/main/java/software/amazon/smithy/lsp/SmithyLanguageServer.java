@@ -407,7 +407,6 @@ public class SmithyLanguageServer implements
                         case Syntax.Statement.MemberDef def -> def.name();
                         case Syntax.Statement.EnumMemberDef def -> def.name();
                         case Syntax.Statement.ElidedMemberDef def -> def.name();
-                        case Syntax.Statement.InlineMemberDef def -> def.name();
                         default -> null;
                     })
                     .map(document::rangeOfValue)
