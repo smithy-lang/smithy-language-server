@@ -95,6 +95,69 @@ public class SmithyLanguageServerTest {
     }
 
     @Test
+    public void selectorReturnsRangesOfShapeAndMemberNames() throws Exception {
+        String model = safeString("""
+                $version: "2"
+                namespace com.foo
+
+                @readonly
+                operation GetCity {
+                    input: GetCityInput
+                }
+
+                structure GetCityInput {
+                    cityId: String
+                }
+                """);
+        TestWorkspace workspace = TestWorkspace.singleModel(model);
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+
+        SelectorParams params = new SelectorParams("[id|namespace = 'com.foo']");
+        List<? extends Location> locations = server.selectorCommand(params).get();
+
+        assertThat(locations.stream().map(Location::getRange).toList(), containsInAnyOrder(
+                new Range(new Position(4, 10), new Position(4, 17)),
+                new Range(new Position(8, 10), new Position(8, 22)),
+                new Range(new Position(9, 4), new Position(9, 10))));
+    }
+
+    @Test
+    public void selectorDoesNotReturnOtherNamesWhenModelIsOutOfDate() throws Exception {
+        String model = safeString("""
+                $version: "2"
+                namespace com.foo
+
+                structure A {}
+                """);
+        TestWorkspace workspace = TestWorkspace.singleModel(model);
+        SmithyLanguageServer server = new SmithyLanguageServer();
+        server.connect(new StubClient());
+        JsonObject opts = new JsonObject();
+        opts.add("onlyReloadOnSave", new JsonPrimitive(true));
+        server.initialize(RequestBuilders.initialize()
+                .workspaceFolder(workspace.getRoot().toUri().toString(), workspace.getName())
+                .initializationOptions(opts)
+                .build())
+                .get();
+        String uri = workspace.getUri("main.smithy");
+        server.didOpen(RequestBuilders.didOpen()
+                .uri(uri)
+                .text(model)
+                .build());
+        server.didChange(RequestBuilders.didChange()
+                .uri(uri)
+                .range(new Range(new Position(3, 0), new Position(3, 0)))
+                .text(safeString("structure Z {}\n"))
+                .build());
+
+        SelectorParams params = new SelectorParams("[id|namespace = 'com.foo']");
+        List<? extends Location> locations = server.selectorCommand(params).get();
+
+        assertThat(locations, hasSize(1));
+        assertThat(locations.get(0).getRange(), not(equalTo(new Range(new Position(3, 10), new Position(3, 11)))));
+    }
+
+    @Test
     public void formatting() throws Exception {
         String model = safeString("""
                 $version: "2"
