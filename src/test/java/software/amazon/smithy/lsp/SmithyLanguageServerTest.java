@@ -95,6 +95,33 @@ public class SmithyLanguageServerTest {
     }
 
     @Test
+    public void selectorReturnsRangesOfShapeAndMemberNames() throws Exception {
+        String model = safeString("""
+                $version: "2"
+                namespace com.foo
+
+                @readonly
+                operation GetCity {
+                    input: GetCityInput
+                }
+
+                structure GetCityInput {
+                    cityId: String
+                }
+                """);
+        TestWorkspace workspace = TestWorkspace.singleModel(model);
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+
+        SelectorParams params = new SelectorParams("[id|namespace = 'com.foo']");
+        List<? extends Location> locations = server.selectorCommand(params).get();
+
+        assertThat(locations.stream().map(Location::getRange).toList(), containsInAnyOrder(
+                new Range(new Position(4, 10), new Position(4, 17)),
+                new Range(new Position(8, 10), new Position(8, 22)),
+                new Range(new Position(9, 4), new Position(9, 10))));
+    }
+
+    @Test
     public void formatting() throws Exception {
         String model = safeString("""
                 $version: "2"

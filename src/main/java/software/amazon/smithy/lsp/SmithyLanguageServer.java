@@ -125,6 +125,7 @@ import software.amazon.smithy.lsp.project.Project;
 import software.amazon.smithy.lsp.project.ProjectAndFile;
 import software.amazon.smithy.lsp.project.SmithyFile;
 import software.amazon.smithy.lsp.protocol.LspAdapter;
+import software.amazon.smithy.lsp.syntax.StatementView;
 import software.amazon.smithy.lsp.syntax.Syntax;
 import software.amazon.smithy.model.loader.IdlTokenizer;
 import software.amazon.smithy.model.selector.Selector;
@@ -387,13 +388,32 @@ public class SmithyLanguageServer implements
         }
 
         return completedFuture(state.getAllProjects().stream()
-                .flatMap(project -> project.modelResult().getResult().stream())
-                .map(selector::select)
-                .flatMap(shapes -> shapes.stream()
-                        // TODO: Use proper location (source is just a point)
-                        .map(Shape::getSourceLocation)
-                        .map(LspAdapter::toLocation))
+                .flatMap(project -> project.modelResult().getResult().stream()
+                        .flatMap(model -> selector.select(model).stream())
+                        .map(shape -> toSelectedLocation(project, shape)))
                 .toList());
+    }
+
+    // The shape's source location is just a point, so use the range of the shape or member name
+    // when it's defined in an IDL file of the project.
+    private static Location toSelectedLocation(Project project, Shape shape) {
+        Location location = LspAdapter.toLocation(shape);
+        if (project.getProjectFile(location.getUri()) instanceof IdlFile idl) {
+            Document document = idl.document();
+            int index = document.indexOfPosition(location.getRange().getStart());
+            StatementView.createAt(idl.getParse(), index)
+                    .map(view -> switch (view.getStatement()) {
+                        case Syntax.Statement.ShapeDef def -> def.shapeName();
+                        case Syntax.Statement.MemberDef def -> def.name();
+                        case Syntax.Statement.EnumMemberDef def -> def.name();
+                        case Syntax.Statement.ElidedMemberDef def -> def.name();
+                        case Syntax.Statement.InlineMemberDef def -> def.name();
+                        default -> null;
+                    })
+                    .map(document::rangeOfValue)
+                    .ifPresent(location::setRange);
+        }
+        return location;
     }
 
     @Override
