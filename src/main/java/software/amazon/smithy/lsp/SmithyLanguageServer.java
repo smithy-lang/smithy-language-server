@@ -409,6 +409,9 @@ public class SmithyLanguageServer implements
                         case Syntax.Statement.ElidedMemberDef def -> def.name();
                         default -> null;
                     })
+                    // The text can be newer than the model, so the name there may be another shape's.
+                    .filter(name -> name.stringValue().equals(
+                            shape.getId().getMember().orElse(shape.getId().getName())))
                     .map(document::rangeOfValue)
                     .ifPresent(location::setRange);
         }
