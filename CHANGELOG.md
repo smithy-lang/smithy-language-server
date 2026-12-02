@@ -8,6 +8,7 @@
 * Fixed inlay hints missing when the requested range ends at the end of the document ([#279](https://github.com/smithy-lang/smithy-language-server/pull/279))
 * Fixed inlay hints ignoring the requested range when the range start is out of bounds ([#286](https://github.com/smithy-lang/smithy-language-server/pull/286))
 * Fixed diagnostics on an empty Smithy file having a negative end character ([#282](https://github.com/smithy-lang/smithy-language-server/pull/282))
+* Fixed diagnostics on a one-line Smithy file without a trailing newline omitting the last character ([#289](https://github.com/smithy-lang/smithy-language-server/pull/289))
 * Fixed smithy/selectorCommand returning empty ranges instead of the ranges of shape and member names ([#287](https://github.com/smithy-lang/smithy-language-server/pull/287))
 
 ### Other

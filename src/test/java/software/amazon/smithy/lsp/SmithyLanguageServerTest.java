@@ -366,6 +366,70 @@ public class SmithyLanguageServerTest {
     }
 
     @Test
+    public void diagnosticsOnOneLineFileWithoutTrailingNewline() {
+        TestWorkspace workspace = TestWorkspace.singleModel("namespace foo");
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        String uri = workspace.getUri("main.smithy");
+        server.didOpen(RequestBuilders.didOpen().uri(uri).text("namespace foo").build());
+
+        List<Diagnostic> diagnostics = SmithyDiagnostics.getFileDiagnostics(
+                server.getState().findProjectAndFile(uri), server.getMinimumSeverity());
+
+        assertThat(diagnostics.stream().map(d -> d.getCode().getLeft()).toList(),
+                contains(SmithyDiagnostics.DEFINE_VERSION));
+        assertThat(diagnostics.get(0).getRange(), equalTo(LspAdapter.lineSpan(0, 0, 13)));
+    }
+
+    @Test
+    public void diagnosticsOnOneLineDetachedFileWithoutTrailingNewline() {
+        TestWorkspace workspace = TestWorkspace.emptyWithDirSource();
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        String uri = workspace.getUri("main.smithy");
+        server.didOpen(RequestBuilders.didOpen().uri(uri).text("namespace foo").build());
+
+        List<Diagnostic> diagnostics = SmithyDiagnostics.getFileDiagnostics(
+                server.getState().findProjectAndFile(uri), server.getMinimumSeverity());
+
+        assertThat(diagnostics.stream().map(d -> d.getCode().getLeft()).toList(),
+                containsInAnyOrder(SmithyDiagnostics.DEFINE_VERSION, SmithyDiagnostics.DETACHED_FILE));
+        for (Diagnostic diagnostic : diagnostics) {
+            assertThat(diagnostic.getRange(), equalTo(LspAdapter.lineSpan(0, 0, 13)));
+        }
+    }
+
+    @Test
+    public void diagnosticsOnOneLineFileWithTrailingNewline() {
+        TestWorkspace workspace = TestWorkspace.singleModel("namespace foo\n");
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        String uri = workspace.getUri("main.smithy");
+        server.didOpen(RequestBuilders.didOpen().uri(uri).text("namespace foo\n").build());
+
+        List<Diagnostic> diagnostics = SmithyDiagnostics.getFileDiagnostics(
+                server.getState().findProjectAndFile(uri), server.getMinimumSeverity());
+
+        assertThat(diagnostics.stream().map(d -> d.getCode().getLeft()).toList(),
+                contains(SmithyDiagnostics.DEFINE_VERSION));
+        assertThat(diagnostics.get(0).getRange(), equalTo(LspAdapter.lineSpan(0, 0, 13)));
+    }
+
+    @Test
+    public void diagnosticsOnOneCharacterFile() {
+        TestWorkspace workspace = TestWorkspace.singleModel("a");
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        String uri = workspace.getUri("main.smithy");
+        server.didOpen(RequestBuilders.didOpen().uri(uri).text("a").build());
+
+        List<Diagnostic> diagnostics = SmithyDiagnostics.getFileDiagnostics(
+                server.getState().findProjectAndFile(uri), server.getMinimumSeverity());
+
+        List<Diagnostic> defineVersion = diagnostics.stream()
+                .filter(d -> d.getCode() != null && SmithyDiagnostics.DEFINE_VERSION.equals(d.getCode().getLeft()))
+                .toList();
+        assertThat(defineVersion, hasSize(1));
+        assertThat(defineVersion.get(0).getRange(), equalTo(LspAdapter.lineSpan(0, 0, 1)));
+    }
+
+    @Test
     public void diagnosticsOnInvalidStructureMember() {
         String model = safeString("""
                 $version: "2"
