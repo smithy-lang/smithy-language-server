@@ -63,6 +63,9 @@ public final class Main {
         server.connect(client);
 
         launcher.startListening().get();
+        // The input stream reached EOF, so the client is gone. Exit now instead of
+        // waiting for lsp4j's idle non-daemon threads to time out.
+        System.exit(0);
     }
 
     private static void printHelp(ServerArguments serverArguments) {

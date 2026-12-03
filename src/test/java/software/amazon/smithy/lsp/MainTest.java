@@ -1,0 +1,102 @@
+package software.amazon.smithy.lsp;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+
+public class MainTest {
+    private static final String DID_OPEN = """
+            {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":"file:///tmp/main-test.smithy","languageId":"smithy","version":1,
+            "text":"$version: \\"2\\"\\nnamespace com.foo\\n"}}}""";
+
+    static Stream<Arguments> messageSequences() {
+        long livePid = ProcessHandle.current().pid();
+        return Stream.of(
+                Arguments.of("no traffic", List.of()),
+                Arguments.of("null processId", List.of(initialize("null"), initialized(), DID_OPEN)),
+                Arguments.of("live processId", List.of(initialize(String.valueOf(livePid)), initialized(), DID_OPEN)));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("messageSequences")
+    public void exitsWhenStdinCloses(String name, List<String> messages) throws Exception {
+        Process process = startMain();
+        try {
+            try (OutputStream stdin = process.getOutputStream()) {
+                writeMessages(stdin, messages);
+            }
+
+            assertTrue(process.waitFor(20, TimeUnit.SECONDS), "server did not exit after stdin closed");
+            assertEquals(0, process.exitValue());
+        } finally {
+            process.destroyForcibly();
+        }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("messageSequences")
+    public void exitsWhenSocketCloses(String name, List<String> messages) throws Exception {
+        // Main connects to "localhost", so listen on the same address.
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getByName("localhost"))) {
+            serverSocket.setSoTimeout(20_000);
+            Process process = startMain("--port", String.valueOf(serverSocket.getLocalPort()));
+            try {
+                try (Socket socket = serverSocket.accept()) {
+                    writeMessages(socket.getOutputStream(), messages);
+                }
+
+                assertTrue(process.waitFor(20, TimeUnit.SECONDS), "server did not exit after socket closed");
+                assertEquals(0, process.exitValue());
+            } finally {
+                process.destroyForcibly();
+            }
+        }
+    }
+
+    private static Process startMain(String... args) throws IOException {
+        Path java = Path.of(System.getProperty("java.home"), "bin", "java");
+        List<String> command = new ArrayList<>(List.of(
+                java.toString(), "-cp", System.getProperty("java.class.path"), Main.class.getName()));
+        command.addAll(List.of(args));
+        return new ProcessBuilder(command)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start();
+    }
+
+    private static void writeMessages(OutputStream out, List<String> messages) throws IOException {
+        for (String message : messages) {
+            byte[] content = message.getBytes(StandardCharsets.UTF_8);
+            String header = "Content-Length: " + content.length + "\r\n\r\n";
+            out.write(header.getBytes(StandardCharsets.US_ASCII));
+            out.write(content);
+        }
+        out.flush();
+    }
+
+    private static String initialize(String processId) {
+        return """
+                {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":%s,"capabilities":{}}}"""
+                .formatted(processId);
+    }
+
+    private static String initialized() {
+        return """
+                {"jsonrpc":"2.0","method":"initialized","params":{}}""";
+    }
+}
