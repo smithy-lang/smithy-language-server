@@ -95,8 +95,11 @@ import org.eclipse.lsp4j.WorkspaceEdit;
 import org.eclipse.lsp4j.WorkspaceFolder;
 import org.eclipse.lsp4j.WorkspaceFoldersOptions;
 import org.eclipse.lsp4j.WorkspaceServerCapabilities;
+import org.eclipse.lsp4j.jsonrpc.ResponseErrorException;
 import org.eclipse.lsp4j.jsonrpc.messages.Either;
 import org.eclipse.lsp4j.jsonrpc.messages.Either3;
+import org.eclipse.lsp4j.jsonrpc.messages.ResponseError;
+import org.eclipse.lsp4j.jsonrpc.messages.ResponseErrorCode;
 import org.eclipse.lsp4j.services.LanguageClient;
 import org.eclipse.lsp4j.services.LanguageClientAware;
 import org.eclipse.lsp4j.services.LanguageServer;
@@ -383,8 +386,10 @@ public class SmithyLanguageServer implements
             selector = Selector.parse(selectorParams.expression());
         } catch (Exception e) {
             LOGGER.info("Invalid selector");
-            // TODO: Respond with error somehow
-            return completedFuture(Collections.emptyList());
+            var error = new ResponseError();
+            error.setCode(ResponseErrorCode.RequestFailed);
+            error.setMessage("Invalid selector: " + e.getMessage());
+            return CompletableFuture.failedFuture(new ResponseErrorException(error));
         }
 
         return completedFuture(state.getAllProjects().stream()

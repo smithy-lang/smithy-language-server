@@ -17,6 +17,7 @@ import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static software.amazon.smithy.lsp.LspMatchers.diagnosticWithMessage;
 import static software.amazon.smithy.lsp.LspMatchers.hasLabel;
 import static software.amazon.smithy.lsp.LspMatchers.hasText;
@@ -37,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import org.eclipse.lsp4j.CompletionItem;
 import org.eclipse.lsp4j.CompletionParams;
 import org.eclipse.lsp4j.DeclarationParams;
@@ -57,6 +59,9 @@ import org.eclipse.lsp4j.PublishDiagnosticsParams;
 import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
 import org.eclipse.lsp4j.TextEdit;
+import org.eclipse.lsp4j.jsonrpc.ResponseErrorException;
+import org.eclipse.lsp4j.jsonrpc.messages.ResponseError;
+import org.eclipse.lsp4j.jsonrpc.messages.ResponseErrorCode;
 import org.eclipse.lsp4j.services.LanguageClient;
 import org.junit.jupiter.api.Test;
 import software.amazon.smithy.build.model.MavenConfig;
@@ -92,6 +97,27 @@ public class SmithyLanguageServerTest {
         List<? extends Location> locations = server.selectorCommand(params).get();
 
         assertThat(locations, not(empty()));
+    }
+
+    @Test
+    public void selectorRespondsWithErrorForInvalidExpression() {
+        String model = safeString("""
+                $version: "2"
+                namespace com.foo
+                operation GetCity {}
+                """);
+        TestWorkspace workspace = TestWorkspace.singleModel(model);
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+
+        SelectorParams params = new SelectorParams("operaton");
+        ExecutionException e = assertThrows(ExecutionException.class, () -> server.selectorCommand(params).get());
+
+        assertThat(e.getCause(), instanceOf(ResponseErrorException.class));
+        ResponseError error = ((ResponseErrorException) e.getCause()).getResponseError();
+        assertThat(error.getCode(), equalTo(ResponseErrorCode.RequestFailed.getValue()));
+        assertThat(error.getMessage(), allOf(
+                startsWith("Invalid selector: "),
+                containsString("Unknown shape type: operaton")));
     }
 
     @Test
