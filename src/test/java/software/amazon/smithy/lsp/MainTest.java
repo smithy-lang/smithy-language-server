@@ -1,0 +1,173 @@
+package software.amazon.smithy.lsp;
+
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+
+public class MainTest {
+    private static final String DID_OPEN = """
+            {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":"%s","languageId":"smithy","version":1,
+            "text":"$version: \\"2\\"\\nnamespace com.foo\\n"}}}"""
+            .formatted(Path.of(System.getProperty("java.io.tmpdir"), "main-test.smithy").toUri());
+
+    static Stream<Arguments> messageSequences() {
+        long livePid = ProcessHandle.current().pid();
+        return Stream.of(
+                Arguments.of("no traffic", List.of()),
+                Arguments.of("null processId", List.of(initialize("null"), initialized(), DID_OPEN)),
+                Arguments.of("live processId", List.of(initialize(String.valueOf(livePid)), initialized(), DID_OPEN)));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("messageSequences")
+    public void exitsWhenStdinCloses(String name, List<String> messages) throws Exception {
+        Process process = startMain(ProcessBuilder.Redirect.PIPE);
+        try {
+            try (OutputStream stdin = process.getOutputStream()) {
+                writeMessages(stdin, messages);
+                if (!messages.isEmpty()) {
+                    assertInitializeResponse(process.getInputStream());
+                }
+            }
+
+            assertTrue(process.waitFor(20, TimeUnit.SECONDS), "server did not exit after stdin closed");
+            assertEquals(0, process.exitValue());
+        } finally {
+            process.destroyForcibly();
+        }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("messageSequences")
+    public void exitsWhenSocketCloses(String name, List<String> messages) throws Exception {
+        // Main connects to "localhost", so listen on the same address.
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getByName("localhost"))) {
+            serverSocket.setSoTimeout(20_000);
+            Process process = startMain("--port", String.valueOf(serverSocket.getLocalPort()));
+            try {
+                try (Socket socket = serverSocket.accept()) {
+                    writeMessages(socket.getOutputStream(), messages);
+                    if (!messages.isEmpty()) {
+                        assertInitializeResponse(socket.getInputStream());
+                    }
+                }
+
+                assertTrue(process.waitFor(20, TimeUnit.SECONDS), "server did not exit after socket closed");
+                assertEquals(0, process.exitValue());
+            } finally {
+                process.destroyForcibly();
+            }
+        }
+    }
+
+    @Test
+    public void sendsDiagnosticsBeforeExitingWhenStdinCloses() throws Exception {
+        Process process = startMain(ProcessBuilder.Redirect.PIPE);
+        try {
+            try (OutputStream stdin = process.getOutputStream()) {
+                writeMessages(stdin, List.of(initialize("null"), initialized(), DID_OPEN));
+            }
+
+            assertTrue(process.waitFor(20, TimeUnit.SECONDS), "server did not exit after stdin closed");
+            String stdout = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertThat(stdout, containsString("\"method\":\"textDocument/publishDiagnostics\""));
+        } finally {
+            process.destroyForcibly();
+        }
+    }
+
+    private static Process startMain(String... args) throws IOException {
+        return startMain(ProcessBuilder.Redirect.DISCARD, args);
+    }
+
+    private static Process startMain(ProcessBuilder.Redirect output, String... args) throws IOException {
+        Path java = Path.of(System.getProperty("java.home"), "bin", "java");
+        List<String> command = new ArrayList<>(List.of(
+                java.toString(), "-cp", System.getProperty("java.class.path"), Main.class.getName()));
+        command.addAll(List.of(args));
+        return new ProcessBuilder(command)
+                .redirectOutput(output)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start();
+    }
+
+    private static void assertInitializeResponse(InputStream in) {
+        String response = assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+            while (true) {
+                String message = readMessage(in);
+                if (message.contains("\"id\":1,")) {
+                    return message;
+                }
+            }
+        });
+        assertThat(response, containsString("\"result\":{\"capabilities\":"));
+    }
+
+    private static String readMessage(InputStream in) throws IOException {
+        int contentLength = -1;
+        String line;
+        while (!(line = readHeaderLine(in)).isEmpty()) {
+            if (line.startsWith("Content-Length: ")) {
+                contentLength = Integer.parseInt(line.substring("Content-Length: ".length()));
+            }
+        }
+        return new String(in.readNBytes(contentLength), StandardCharsets.UTF_8);
+    }
+
+    private static String readHeaderLine(InputStream in) throws IOException {
+        StringBuilder line = new StringBuilder();
+        int c;
+        while ((c = in.read()) != '\n') {
+            if (c == -1) {
+                throw new EOFException("stream closed before the initialize response");
+            }
+            if (c != '\r') {
+                line.append((char) c);
+            }
+        }
+        return line.toString();
+    }
+
+    private static void writeMessages(OutputStream out, List<String> messages) throws IOException {
+        for (String message : messages) {
+            byte[] content = message.getBytes(StandardCharsets.UTF_8);
+            String header = "Content-Length: " + content.length + "\r\n\r\n";
+            out.write(header.getBytes(StandardCharsets.US_ASCII));
+            out.write(content);
+        }
+        out.flush();
+    }
+
+    private static String initialize(String processId) {
+        return """
+                {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":%s,"capabilities":{}}}"""
+                .formatted(processId);
+    }
+
+    private static String initialized() {
+        return """
+                {"jsonrpc":"2.0","method":"initialized","params":{}}""";
+    }
+}
