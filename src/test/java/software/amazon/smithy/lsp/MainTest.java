@@ -3,15 +3,19 @@ package software.amazon.smithy.lsp;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -38,10 +42,13 @@ public class MainTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("messageSequences")
     public void exitsWhenStdinCloses(String name, List<String> messages) throws Exception {
-        Process process = startMain();
+        Process process = startMain(ProcessBuilder.Redirect.PIPE);
         try {
             try (OutputStream stdin = process.getOutputStream()) {
                 writeMessages(stdin, messages);
+                if (!messages.isEmpty()) {
+                    assertInitializeResponse(process.getInputStream());
+                }
             }
 
             assertTrue(process.waitFor(20, TimeUnit.SECONDS), "server did not exit after stdin closed");
@@ -61,6 +68,9 @@ public class MainTest {
             try {
                 try (Socket socket = serverSocket.accept()) {
                     writeMessages(socket.getOutputStream(), messages);
+                    if (!messages.isEmpty()) {
+                        assertInitializeResponse(socket.getInputStream());
+                    }
                 }
 
                 assertTrue(process.waitFor(20, TimeUnit.SECONDS), "server did not exit after socket closed");
@@ -100,6 +110,43 @@ public class MainTest {
                 .redirectOutput(output)
                 .redirectError(ProcessBuilder.Redirect.DISCARD)
                 .start();
+    }
+
+    private static void assertInitializeResponse(InputStream in) {
+        String response = assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+            while (true) {
+                String message = readMessage(in);
+                if (message.contains("\"id\":1,")) {
+                    return message;
+                }
+            }
+        });
+        assertThat(response, containsString("\"result\":{\"capabilities\":"));
+    }
+
+    private static String readMessage(InputStream in) throws IOException {
+        int contentLength = -1;
+        String line;
+        while (!(line = readHeaderLine(in)).isEmpty()) {
+            if (line.startsWith("Content-Length: ")) {
+                contentLength = Integer.parseInt(line.substring("Content-Length: ".length()));
+            }
+        }
+        return new String(in.readNBytes(contentLength), StandardCharsets.UTF_8);
+    }
+
+    private static String readHeaderLine(InputStream in) throws IOException {
+        StringBuilder line = new StringBuilder();
+        int c;
+        while ((c = in.read()) != '\n') {
+            if (c == -1) {
+                throw new EOFException("stream closed before the initialize response");
+            }
+            if (c != '\r') {
+                line.append((char) c);
+            }
+        }
+        return line.toString();
     }
 
     private static void writeMessages(OutputStream out, List<String> messages) throws IOException {
