@@ -36,7 +36,8 @@ jobs:
           cache-provider: basic
 
       - name: Build
-        run: ./gradlew build
+        # No daemon, so nothing holds the Gradle cache's lock files when setup-gradle saves the cache.
+        run: ./gradlew build --no-daemon
 
       - name: Upload test reports
         if: failure() || cancelled()
