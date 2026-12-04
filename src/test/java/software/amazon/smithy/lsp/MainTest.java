@@ -28,8 +28,9 @@ import org.junit.jupiter.params.provider.MethodSource;
 public class MainTest {
     private static final String DID_OPEN = """
             {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{
-            "uri":"file:///tmp/main-test.smithy","languageId":"smithy","version":1,
-            "text":"$version: \\"2\\"\\nnamespace com.foo\\n"}}}""";
+            "uri":"%s","languageId":"smithy","version":1,
+            "text":"$version: \\"2\\"\\nnamespace com.foo\\n"}}}"""
+            .formatted(Path.of(System.getProperty("java.io.tmpdir"), "main-test.smithy").toUri());
 
     static Stream<Arguments> messageSequences() {
         long livePid = ProcessHandle.current().pid();
