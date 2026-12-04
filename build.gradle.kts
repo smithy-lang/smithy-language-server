@@ -51,10 +51,10 @@ repositories {
 
 dependencies {
     implementation("org.eclipse.lsp4j:org.eclipse.lsp4j:0.23.1")
-    implementation("software.amazon.smithy:smithy-build:[$smithyVersion, 2.0[")
-    implementation("software.amazon.smithy:smithy-cli:[$smithyVersion, 2.0[")
-    implementation("software.amazon.smithy:smithy-model:[$smithyVersion, 2.0[")
-    implementation("software.amazon.smithy:smithy-syntax:[$smithyVersion, 2.0[")
+    implementation("software.amazon.smithy:smithy-build:$smithyVersion")
+    implementation("software.amazon.smithy:smithy-cli:$smithyVersion")
+    implementation("software.amazon.smithy:smithy-model:$smithyVersion")
+    implementation("software.amazon.smithy:smithy-syntax:$smithyVersion")
 
     testImplementation(platform("org.junit:junit-bom:5.10.0"))
     testImplementation("org.junit.jupiter:junit-jupiter")
