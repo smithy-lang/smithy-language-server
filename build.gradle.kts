@@ -29,7 +29,7 @@ println("Smithy Language Server version: '${version}'")
 
 val stagingDirectory = layout.buildDirectory.dir("staging")
 val releaseChangelogFile = layout.buildDirectory.file("resources/RELEASE_CHANGELOG.md").get()
-val smithyVersion: String by project
+val smithyVersion = project.property("smithyVersion") as String
 
 plugins {
     java
@@ -37,9 +37,7 @@ plugins {
     `maven-publish`
     checkstyle
 
-    // Fork of runtime plugin with java 21 support, until https://github.com/beryx/badass-runtime-plugin/issues/153
-    // is resolved.
-    id("com.dua3.gradle.runtime") version "1.13.1-patch-1"
+    id("org.beryx.runtime") version "2.0.1"
 
     id("org.jreleaser") version "1.13.0"
 }
@@ -97,7 +95,7 @@ tasks {
         archiveClassifier = "javadoc"
     }
 
-    val createProperties by register("createProperties") {
+    val createProperties = register("createProperties") {
         dependsOn(processResources)
 
         doLast {
@@ -110,7 +108,7 @@ tasks {
 
     // Generate a changelog that only includes the changes for the latest version
     // which JReleaser will add to the release notes of the GitHub release.
-    val createReleaseChangelog by register("createReleaseChangelog") {
+    val createReleaseChangelog = register("createReleaseChangelog") {
         dependsOn(processResources)
 
         doLast {
@@ -248,21 +246,20 @@ runtime {
     // the launch script will be `./smithy-language-server-<platform>/bin/smithy-language-server`. With
     // this, it will just be `./bin/smithy-language-server`. This makes it easier to download and run
     // because there isn't an extra directory to go through, with a platform-dependent name.
-    afterEvaluate {
-        val runtimeZipTasks = targetPlatforms.get().keys.map { platformName ->
-            tasks.register<Zip>("runtimeZip$platformName") {
-                dependsOn(tasks.runtime)
+    val runtimeZipTasks = targetPlatforms.get().keys.map { platformName ->
+        tasks.register<Zip>("runtimeZip$platformName") {
+            dependsOn(tasks.runtime)
 
-                archiveFileName = "smithy-language-server-$platformName.zip"
-                destinationDirectory = layout.buildDirectory.dir("image")
-                from(layout.buildDirectory.dir("image/smithy-language-server-$platformName"))
-            }
+            archiveFileName = "smithy-language-server-$platformName.zip"
+            destinationDirectory = layout.buildDirectory.dir("image")
+            from(layout.buildDirectory.dir("image/smithy-language-server-$platformName"))
+            useFileSystemPermissions()
         }
+    }
 
-        tasks.runtimeZip {
-            dependsOn(runtimeZipTasks)
-            actions.clear()
-        }
+    tasks.runtimeZip {
+        dependsOn(runtimeZipTasks)
+        actions.clear()
     }
 }
 
