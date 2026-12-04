@@ -3,9 +3,8 @@ name: ci
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
-    branches: ["*"]
+    branches: [main]
 
 permissions:
   contents: read
@@ -13,21 +12,47 @@ permissions:
 jobs:
   build:
     runs-on: ${{ matrix.os }}
-    name: Java ${{ matrix.java }} ${{ matrix.os }}
+    timeout-minutes: 15
+    name: Build (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        java: [21]
         os: [ubuntu-latest, windows-latest, macos-latest]
 
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          java-version: ${{ matrix.java }}
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: 21
           distribution: corretto
 
-      - name: Clean and build
-        run: ./gradlew clean build -Plog-tests
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-provider: basic
+
+      - name: Build
+        run: ./gradlew build
+
+      - name: Upload test reports
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports-${{ matrix.os }}
+          path: build/reports/tests
+          retention-days: 14
+
+  ci-gate:
+    name: ci-gate
+    needs: [build]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all jobs to pass
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: exit 1

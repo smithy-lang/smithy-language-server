@@ -6,34 +6,36 @@ on:
     - cron:  '0 10 * * WED'
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   get-version:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     if: github.repository == 'smithy-lang/smithy-language-server'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Fetch latest smithy version
         id: fetch-latest
         run: |
           echo "latestSmithy=$( \
             curl -sL https://api.github.com/repos/smithy-lang/smithy/releases/latest | \
-            jq -r '.tag_name')" >> $GITHUB_OUTPUT
+            jq -r '.tag_name')" >> "$GITHUB_OUTPUT"
 
       - name: Get current versions
         id: get-current
         run: |
-          cat gradle.properties >> $GITHUB_OUTPUT
+          cat gradle.properties >> "$GITHUB_OUTPUT"
 
       - name: Check if the current version of Smithy should be updated
         id: update-check
         run: |
-          echo update-required=$( \
+          echo "update-required=$( \
           [ "${{ steps.get-current.outputs.smithyVersion }}" = "${{ steps.fetch-latest.outputs.latestSmithy }}" ] \
-          && echo "false" || echo "true") >> $GITHUB_OUTPUT
+          && echo "false" || echo "true")" >> "$GITHUB_OUTPUT"
 
       - name: Set up new git branch for version bump
         id: git-setup
