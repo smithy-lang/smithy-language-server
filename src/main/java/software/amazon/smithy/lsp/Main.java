@@ -18,6 +18,8 @@ package software.amazon.smithy.lsp;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.TimeUnit;
 import org.eclipse.lsp4j.launch.LSPLauncher;
 import software.amazon.smithy.cli.AnsiColorFormatter;
 import software.amazon.smithy.cli.CliPrinter;
@@ -63,8 +65,11 @@ public final class Main {
         server.connect(client);
 
         launcher.startListening().get();
-        // The input stream reached EOF, so the client is gone. Exit now instead of
-        // waiting for lsp4j's idle non-daemon threads to time out.
+
+        // The input stream reached EOF. Give in-flight async work a few seconds to
+        // write its responses and diagnostics, then exit instead of waiting for
+        // lsp4j's idle non-daemon threads to time out.
+        ForkJoinPool.commonPool().awaitQuiescence(5, TimeUnit.SECONDS);
         System.exit(0);
     }
 

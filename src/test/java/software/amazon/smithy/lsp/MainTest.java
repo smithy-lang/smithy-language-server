@@ -1,5 +1,7 @@
 package software.amazon.smithy.lsp;
 
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -14,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -68,13 +71,33 @@ public class MainTest {
         }
     }
 
+    @Test
+    public void sendsDiagnosticsBeforeExitingWhenStdinCloses() throws Exception {
+        Process process = startMain(ProcessBuilder.Redirect.PIPE);
+        try {
+            try (OutputStream stdin = process.getOutputStream()) {
+                writeMessages(stdin, List.of(initialize("null"), initialized(), DID_OPEN));
+            }
+
+            assertTrue(process.waitFor(20, TimeUnit.SECONDS), "server did not exit after stdin closed");
+            String stdout = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertThat(stdout, containsString("\"method\":\"textDocument/publishDiagnostics\""));
+        } finally {
+            process.destroyForcibly();
+        }
+    }
+
     private static Process startMain(String... args) throws IOException {
+        return startMain(ProcessBuilder.Redirect.DISCARD, args);
+    }
+
+    private static Process startMain(ProcessBuilder.Redirect output, String... args) throws IOException {
         Path java = Path.of(System.getProperty("java.home"), "bin", "java");
         List<String> command = new ArrayList<>(List.of(
                 java.toString(), "-cp", System.getProperty("java.class.path"), Main.class.getName()));
         command.addAll(List.of(args));
         return new ProcessBuilder(command)
-                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectOutput(output)
                 .redirectError(ProcessBuilder.Redirect.DISCARD)
                 .start();
     }
