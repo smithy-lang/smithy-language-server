@@ -54,9 +54,9 @@ dependencies {
     implementation("software.amazon.smithy:smithy-model:[$smithyVersion, 2.0[")
     implementation("software.amazon.smithy:smithy-syntax:[$smithyVersion, 2.0[")
 
-    testImplementation(platform("org.junit:junit-bom:5.10.0"))
+    testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter")
-    testImplementation("org.hamcrest:hamcrest:2.2")
+    testImplementation("org.hamcrest:hamcrest:3.0")
 
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
@@ -198,7 +198,7 @@ publishing {
 }
 
 checkstyle {
-    toolVersion = "10.12.4"
+    toolVersion = "13.8.0"
 }
 
 runtime {
