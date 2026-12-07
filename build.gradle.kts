@@ -198,7 +198,7 @@ publishing {
 }
 
 checkstyle {
-    toolVersion = "13.8.0"
+    toolVersion = "14.5.0"
 }
 
 runtime {
