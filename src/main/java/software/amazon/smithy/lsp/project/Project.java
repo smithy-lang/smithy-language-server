@@ -258,7 +258,12 @@ public final class Project {
      * @param changeUris URIs of files that changed
      * @param validate Whether to run model validation.
      */
-    private void updateFiles(Set<String> addUris, Set<String> removeUris, Set<String> changeUris, boolean validate) {
+    private synchronized void updateFiles(
+            Set<String> addUris,
+            Set<String> removeUris,
+            Set<String> changeUris,
+            boolean validate
+    ) {
         if (modelResult.getResult().isEmpty()) {
             // TODO: If there's no model, we didn't collect the smithy files (so no document), so I'm thinking
             //  maybe we do nothing here. But we could also still update the document, and
