@@ -27,6 +27,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BooleanSupplier;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import org.eclipse.lsp4j.ClientCapabilities;
@@ -513,8 +514,9 @@ public class SmithyLanguageServer implements
                 // TODO: A consequence of this is that any existing validation events are cleared, which
                 //  is kinda annoying.
                 // Report any parse/shape/trait loading errors
+                BooleanSupplier isSuperseded = state.lifecycleTasks().startRebuild(uri);
                 CompletableFuture<Void> future = CompletableFuture
-                        .runAsync(() -> project.updateModelWithoutValidating(uri))
+                        .runAsync(() -> project.updateModelWithoutValidating(uri, isSuperseded))
                         .thenRunAsync(() -> sendFileDiagnostics(projectAndFile));
 
                 state.lifecycleTasks().putTask(uri, future);
@@ -573,8 +575,9 @@ public class SmithyLanguageServer implements
             unregisterSmithyFileWatchers().thenRun(this::registerSmithyFileWatchers);
             sendFileDiagnosticsForManagedDocuments();
         } else {
+            BooleanSupplier isSuperseded = state.lifecycleTasks().startRebuild(uri);
             CompletableFuture<Void> future = CompletableFuture
-                    .runAsync(() -> project.updateAndValidateModel(uri))
+                    .runAsync(() -> project.updateAndValidateModel(uri, isSuperseded))
                     .thenRunAsync(() -> sendFileDiagnostics(projectAndFile));
             state.lifecycleTasks().putTask(uri, future);
         }

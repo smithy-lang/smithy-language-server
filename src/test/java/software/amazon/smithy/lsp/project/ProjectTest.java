@@ -10,6 +10,7 @@ import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.hasItem;
 import static software.amazon.smithy.lsp.UtilMatchers.anOptionalOf;
 
 import java.net.URISyntaxException;
@@ -22,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import software.amazon.smithy.lsp.ServerState;
@@ -561,5 +563,25 @@ public class ProjectTest {
         secondRebuild.join();
 
         assertThat(project.modelResult(), SmithyMatchers.hasValue(SmithyMatchers.hasShapeWithId("com.foo#Foo")));
+    }
+
+    @Test
+    public void supersededRebuildDoesNotDropValidationEvents() {
+        String uri = LspAdapter.toUri(Paths.get(System.getProperty("java.io.tmpdir"), "main.smithy").toString());
+        Project project = ProjectLoader.loadDetached(uri, "$version: \"2\"\nnamespace com.foo\n");
+
+        // A keystroke starts a rebuild without validation, then a save starts one with validation.
+        Document document = project.getProjectFile(uri).document();
+        document.applyEdit(document.fullRange(), "$version: \"2\"\nnamespace com.foo\n@pattern(\"a\")\ninteger Foo\n");
+        AtomicLong latestRebuild = new AtomicLong();
+        long keystrokeRebuild = latestRebuild.incrementAndGet();
+        long saveRebuild = latestRebuild.incrementAndGet();
+
+        // The save's rebuild takes the lock first, then the keystroke's.
+        project.updateAndValidateModel(uri, () -> latestRebuild.get() != saveRebuild);
+        project.updateModelWithoutValidating(uri, () -> latestRebuild.get() != keystrokeRebuild);
+
+        assertThat(project.modelResult().getValidationEvents(),
+                hasItem(SmithyMatchers.eventWithId(equalTo("TraitTarget"))));
     }
 }

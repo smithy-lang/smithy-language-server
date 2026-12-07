@@ -8,7 +8,10 @@ package software.amazon.smithy.lsp;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 
 /**
  * Container for tracking asynchronous tasks by file, allowing for cancellation of an ongoing
@@ -16,6 +19,7 @@ import java.util.concurrent.ExecutionException;
  */
 final class FileTasks {
     private final Map<String, CompletableFuture<Void>> tasks = new HashMap<>();
+    private final Map<String, AtomicLong> rebuildVersions = new ConcurrentHashMap<>();
 
     CompletableFuture<Void> getTask(String uri) {
         return tasks.get(uri);
@@ -29,6 +33,18 @@ final class FileTasks {
                 tasks.remove(uri);
             }
         }
+    }
+
+    /**
+     * Starts a new rebuild of the given file.
+     *
+     * @param uri The URI of the file being rebuilt
+     * @return A check that returns {@code true} once a later rebuild of the same file has started
+     */
+    BooleanSupplier startRebuild(String uri) {
+        AtomicLong latest = rebuildVersions.computeIfAbsent(uri, k -> new AtomicLong());
+        long version = latest.incrementAndGet();
+        return () -> latest.get() != version;
     }
 
     void putTask(String uri, CompletableFuture<Void> future) {
