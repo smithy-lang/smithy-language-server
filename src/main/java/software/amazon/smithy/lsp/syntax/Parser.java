@@ -867,6 +867,13 @@ final class Parser extends SimpleParser {
         elidedMemberDef.start = start;
         setEnd(elidedMemberDef);
         addStatement(elidedMemberDef);
+        ws();
+
+        if (is('=')) {
+            skip();
+            elidedMemberDef.value = parseNode();
+            ws();
+        }
     }
 
     private void inlineMember(Syntax.Statement.Block parent, int start, Syntax.Ident name) {
