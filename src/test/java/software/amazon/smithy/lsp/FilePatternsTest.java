@@ -138,11 +138,12 @@ public class FilePatternsTest {
     public void workspaceBuildFilesWatchPatternUsesForwardSlashes() throws IOException {
         Path workspaceRoot = Files.createTempDirectory("test");
         workspaceRoot.toFile().deleteOnExit();
-        String root = workspaceRoot.toString().replace("\\", "/");
+        String expected = (workspaceRoot + "/**/{" + String.join(",", BuildFileType.ALL_FILENAMES) + "}")
+                .replace("\\", "/");
 
         String pattern = FilePatterns.getWorkspaceBuildFilesWatchPattern(workspaceRoot);
 
-        assertThat(pattern, equalTo(root + "/**/{" + String.join(",", BuildFileType.ALL_FILENAMES) + "}"));
+        assertThat(pattern, equalTo(expected));
     }
 
     @Test
