@@ -14,6 +14,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
@@ -46,6 +47,9 @@ public final class Project {
     private final Map<String, SmithyFile> smithyFiles;
     private final Supplier<ModelAssembler> assemblerFactory;
     private final Type type;
+    // Held for a whole rebuild so rebuilds run one at a time. A rebuild reads modelResult,
+    // rebuildIndex, and the document text, and writes modelResult, rebuildIndex, and smithyFiles.
+    private final Object rebuildLock = new Object();
     private volatile ValidatedResult<Model> modelResult;
     private volatile RebuildIndex rebuildIndex;
     private volatile List<ValidationEvent> configEvents;
@@ -222,7 +226,19 @@ public final class Project {
      * @param uri The URI of the Smithy file to update
      */
     public void updateModelWithoutValidating(String uri) {
-        updateFiles(Collections.emptySet(), Collections.emptySet(), Collections.singleton(uri), false);
+        updateModelWithoutValidating(uri, () -> false);
+    }
+
+    /**
+     * Update this project's model without running validation, unless a later update
+     * of the same file has superseded this one.
+     *
+     * @param uri The URI of the Smithy file to update
+     * @param isSuperseded Checked once no other rebuild is running. If it returns
+     *                     {@code true}, the model isn't updated.
+     */
+    public void updateModelWithoutValidating(String uri, BooleanSupplier isSuperseded) {
+        updateFiles(Collections.emptySet(), Collections.emptySet(), Collections.singleton(uri), false, isSuperseded);
     }
 
     /**
@@ -231,7 +247,19 @@ public final class Project {
      * @param uri The URI of the Smithy file to update
      */
     public void updateAndValidateModel(String uri) {
-        updateFiles(Collections.emptySet(), Collections.emptySet(), Collections.singleton(uri), true);
+        updateAndValidateModel(uri, () -> false);
+    }
+
+    /**
+     * Update this project's model and run validation, unless a later update of the
+     * same file has superseded this one.
+     *
+     * @param uri The URI of the Smithy file to update
+     * @param isSuperseded Checked once no other rebuild is running. If it returns
+     *                     {@code true}, the model isn't updated.
+     */
+    public void updateAndValidateModel(String uri, BooleanSupplier isSuperseded) {
+        updateFiles(Collections.emptySet(), Collections.emptySet(), Collections.singleton(uri), true, isSuperseded);
     }
 
     /**
@@ -243,7 +271,7 @@ public final class Project {
      * @param removeUris URIs of files to remove
      */
     public void updateFiles(Set<String> addUris, Set<String> removeUris) {
-        updateFiles(addUris, removeUris, Collections.emptySet(), true);
+        updateFiles(addUris, removeUris, Collections.emptySet(), true, () -> false);
         // Config has to be re-validated because it may be reporting missing files
         validateConfig();
     }
@@ -257,86 +285,100 @@ public final class Project {
      * @param removeUris URIs of files to remove
      * @param changeUris URIs of files that changed
      * @param validate Whether to run model validation.
+     * @param isSuperseded Checked once no other rebuild is running. If it returns
+     *                     {@code true}, the model isn't updated.
      */
-    private void updateFiles(Set<String> addUris, Set<String> removeUris, Set<String> changeUris, boolean validate) {
-        if (modelResult.getResult().isEmpty()) {
-            // TODO: If there's no model, we didn't collect the smithy files (so no document), so I'm thinking
-            //  maybe we do nothing here. But we could also still update the document, and
-            //  just compute the shapes later?
-            LOGGER.severe("Attempted to update files in project with no model: "
-                          + addUris + " " + removeUris + " " + changeUris);
-            return;
-        }
-
-        if (addUris.isEmpty() && removeUris.isEmpty() && changeUris.isEmpty()) {
-            LOGGER.info("No files provided to update");
-            return;
-        }
-
-        Model currentModel = modelResult.getResult().get(); // unwrap would throw if the model is broken
-        ModelAssembler assembler = assemblerFactory.get();
-
-        // So we don't have to recompute the paths later
-        Set<String> removedPaths = new HashSet<>(removeUris.size());
-
-        Set<String> visited = new HashSet<>();
-
-        if (!removeUris.isEmpty() || !changeUris.isEmpty()) {
-            Model.Builder builder = prepBuilderForReload(currentModel);
-
-            for (String uri : removeUris) {
-                String path = LspAdapter.toPath(uri);
-                removedPaths.add(path);
-
-                removeFileForReload(assembler, builder, path, visited);
-                removeDependentsForReload(assembler, builder, path, visited);
-
-                // Note: no need to remove anything from sources/imports, since they're
-                //  based on what's in the build files.
-                smithyFiles.remove(path);
+    private void updateFiles(
+            Set<String> addUris,
+            Set<String> removeUris,
+            Set<String> changeUris,
+            boolean validate,
+            BooleanSupplier isSuperseded
+    ) {
+        synchronized (rebuildLock) {
+            if (isSuperseded.getAsBoolean()) {
+                LOGGER.finest("Skipping superseded update of " + changeUris);
+                return;
+            }
+            if (modelResult.getResult().isEmpty()) {
+                // TODO: If there's no model, we didn't collect the smithy files (so no document), so I'm thinking
+                //  maybe we do nothing here. But we could also still update the document, and
+                //  just compute the shapes later?
+                LOGGER.severe("Attempted to update files in project with no model: "
+                              + addUris + " " + removeUris + " " + changeUris);
+                return;
             }
 
-            for (String uri : changeUris) {
-                String path = LspAdapter.toPath(uri);
-
-                removeFileForReload(assembler, builder, path, visited);
-                removeDependentsForReload(assembler, builder, path, visited);
+            if (addUris.isEmpty() && removeUris.isEmpty() && changeUris.isEmpty()) {
+                LOGGER.info("No files provided to update");
+                return;
             }
 
-            // visited will be a superset of removePaths
-            addRemainingMetadataForReload(builder, visited);
+            Model currentModel = modelResult.getResult().get(); // unwrap would throw if the model is broken
+            ModelAssembler assembler = assemblerFactory.get();
 
-            assembler.addModel(builder.build());
+            // So we don't have to recompute the paths later
+            Set<String> removedPaths = new HashSet<>(removeUris.size());
 
-            for (String visitedPath : visited) {
-                // Only add back stuff we aren't trying to remove.
-                // Only removed paths will have had their SmithyFile removed.
-                if (!removedPaths.contains(visitedPath)) {
-                    assembler.addUnparsedModel(visitedPath, smithyFiles.get(visitedPath).document().copyText());
+            Set<String> visited = new HashSet<>();
+
+            if (!removeUris.isEmpty() || !changeUris.isEmpty()) {
+                Model.Builder builder = prepBuilderForReload(currentModel);
+
+                for (String uri : removeUris) {
+                    String path = LspAdapter.toPath(uri);
+                    removedPaths.add(path);
+
+                    removeFileForReload(assembler, builder, path, visited);
+                    removeDependentsForReload(assembler, builder, path, visited);
+
+                    // Note: no need to remove anything from sources/imports, since they're
+                    //  based on what's in the build files.
+                    smithyFiles.remove(path);
                 }
+
+                for (String uri : changeUris) {
+                    String path = LspAdapter.toPath(uri);
+
+                    removeFileForReload(assembler, builder, path, visited);
+                    removeDependentsForReload(assembler, builder, path, visited);
+                }
+
+                // visited will be a superset of removePaths
+                addRemainingMetadataForReload(builder, visited);
+
+                assembler.addModel(builder.build());
+
+                for (String visitedPath : visited) {
+                    // Only add back stuff we aren't trying to remove.
+                    // Only removed paths will have had their SmithyFile removed.
+                    if (!removedPaths.contains(visitedPath)) {
+                        assembler.addUnparsedModel(visitedPath, smithyFiles.get(visitedPath).document().copyText());
+                    }
+                }
+            } else {
+                assembler.addModel(currentModel);
             }
-        } else {
-            assembler.addModel(currentModel);
+
+            for (String uri : addUris) {
+                String path = LspAdapter.toPath(uri);
+                String text = IoUtils.readUtf8File(path);
+
+                // TODO: Inefficient ?
+                Document document = Document.of(text);
+                SmithyFile smithyFile = SmithyFile.create(path, document);
+                this.smithyFiles.put(path, smithyFile);
+
+                assembler.addUnparsedModel(path, text);
+            }
+
+            if (!validate) {
+                assembler.disableValidation();
+            }
+
+            this.modelResult = assembler.assemble();
+            this.rebuildIndex = this.rebuildIndex.recompute(this.modelResult);
         }
-
-        for (String uri : addUris) {
-            String path = LspAdapter.toPath(uri);
-            String text = IoUtils.readUtf8File(path);
-
-            // TODO: Inefficient ?
-            Document document = Document.of(text);
-            SmithyFile smithyFile = SmithyFile.create(path, document);
-            this.smithyFiles.put(path, smithyFile);
-
-            assembler.addUnparsedModel(path, text);
-        }
-
-        if (!validate) {
-            assembler.disableValidation();
-        }
-
-        this.modelResult = assembler.assemble();
-        this.rebuildIndex = this.rebuildIndex.recompute(this.modelResult);
     }
 
     // This mainly exists to explain why we remove the metadata

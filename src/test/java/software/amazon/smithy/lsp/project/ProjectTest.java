@@ -10,6 +10,7 @@ import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.hasItem;
 import static software.amazon.smithy.lsp.UtilMatchers.anOptionalOf;
 
 import java.net.URISyntaxException;
@@ -20,7 +21,11 @@ import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import software.amazon.smithy.lsp.ServerState;
 import software.amazon.smithy.lsp.SmithyMatchers;
 import software.amazon.smithy.lsp.TestWorkspace;
@@ -28,6 +33,7 @@ import software.amazon.smithy.lsp.document.Document;
 import software.amazon.smithy.lsp.protocol.LspAdapter;
 import software.amazon.smithy.model.Model;
 import software.amazon.smithy.model.SourceLocation;
+import software.amazon.smithy.model.loader.ModelAssembler;
 import software.amazon.smithy.model.shapes.Shape;
 import software.amazon.smithy.model.shapes.ShapeId;
 import software.amazon.smithy.model.shapes.StringShape;
@@ -35,6 +41,7 @@ import software.amazon.smithy.model.traits.LengthTrait;
 import software.amazon.smithy.model.traits.PatternTrait;
 import software.amazon.smithy.model.traits.TagsTrait;
 import software.amazon.smithy.model.validation.ValidatedResult;
+import software.amazon.smithy.model.validation.Validator;
 
 public class ProjectTest {
     @Test
@@ -499,5 +506,82 @@ public class ProjectTest {
         } catch (URISyntaxException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    @Test
+    @Timeout(10)
+    public void earlierRebuildDoesNotOverwriteLaterRebuild() throws Exception {
+        String uri = LspAdapter.toUri(Paths.get(System.getProperty("java.io.tmpdir"), "main.smithy").toString());
+        Project loaded = ProjectLoader.loadDetached(uri, "$version: \"2\"\nnamespace com.foo\n");
+
+        // Pause the first rebuild inside assemble(), after it has copied the document text.
+        CountDownLatch firstRebuildPaused = new CountDownLatch(1);
+        CountDownLatch releaseFirstRebuild = new CountDownLatch(1);
+        AtomicBoolean isFirstRebuild = new AtomicBoolean(true);
+        Validator pauseFirstRebuild = model -> {
+            if (isFirstRebuild.compareAndSet(true, false)) {
+                firstRebuildPaused.countDown();
+                try {
+                    releaseFirstRebuild.await();
+                } catch (InterruptedException e) {
+                    throw new RuntimeException(e);
+                }
+            }
+            return List.of();
+        };
+        Map<String, SmithyFile> smithyFiles = new HashMap<>();
+        for (SmithyFile smithyFile : loaded.getAllSmithyFiles()) {
+            smithyFiles.put(smithyFile.path(), smithyFile);
+        }
+        Project project = new Project(
+                loaded.root(),
+                loaded.config(),
+                BuildFiles.of(List.of()),
+                smithyFiles,
+                () -> Model.assembler()
+                        .putProperty(ModelAssembler.ALLOW_UNKNOWN_TRAITS, true)
+                        .addValidator(pauseFirstRebuild),
+                Project.Type.DETACHED,
+                loaded.modelResult(),
+                Project.RebuildIndex.create(loaded.modelResult()),
+                List.of());
+
+        Thread firstRebuild = new Thread(() -> project.updateAndValidateModel(uri));
+        firstRebuild.start();
+        firstRebuildPaused.await();
+
+        Document document = project.getProjectFile(uri).document();
+        document.applyEdit(document.fullRange(), "$version: \"2\"\nnamespace com.foo\nstring Foo\n");
+        Thread secondRebuild = new Thread(() -> project.updateAndValidateModel(uri));
+        secondRebuild.start();
+        while (secondRebuild.getState() == Thread.State.NEW || secondRebuild.getState() == Thread.State.RUNNABLE) {
+            Thread.sleep(10);
+        }
+
+        releaseFirstRebuild.countDown();
+        firstRebuild.join();
+        secondRebuild.join();
+
+        assertThat(project.modelResult(), SmithyMatchers.hasValue(SmithyMatchers.hasShapeWithId("com.foo#Foo")));
+    }
+
+    @Test
+    public void supersededRebuildDoesNotDropValidationEvents() {
+        String uri = LspAdapter.toUri(Paths.get(System.getProperty("java.io.tmpdir"), "main.smithy").toString());
+        Project project = ProjectLoader.loadDetached(uri, "$version: \"2\"\nnamespace com.foo\n");
+
+        // A keystroke starts a rebuild without validation, then a save starts one with validation.
+        Document document = project.getProjectFile(uri).document();
+        document.applyEdit(document.fullRange(), "$version: \"2\"\nnamespace com.foo\n@pattern(\"a\")\ninteger Foo\n");
+        AtomicLong latestRebuild = new AtomicLong();
+        long keystrokeRebuild = latestRebuild.incrementAndGet();
+        long saveRebuild = latestRebuild.incrementAndGet();
+
+        // The save's rebuild takes the lock first, then the keystroke's.
+        project.updateAndValidateModel(uri, () -> latestRebuild.get() != saveRebuild);
+        project.updateModelWithoutValidating(uri, () -> latestRebuild.get() != keystrokeRebuild);
+
+        assertThat(project.modelResult().getValidationEvents(),
+                hasItem(SmithyMatchers.eventWithId(equalTo("TraitTarget"))));
     }
 }

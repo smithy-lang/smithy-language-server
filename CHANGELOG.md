@@ -9,6 +9,7 @@
 * Fixed inlay hints ignoring the requested range when the range start is out of bounds ([#286](https://github.com/smithy-lang/smithy-language-server/pull/286))
 * Fixed diagnostics on an empty Smithy file having a negative end character ([#282](https://github.com/smithy-lang/smithy-language-server/pull/282))
 * Fixed diagnostics on a one-line Smithy file without a trailing newline omitting the last character ([#289](https://github.com/smithy-lang/smithy-language-server/pull/289))
+* Fixed the model and diagnostics sometimes reflecting an earlier version of a Smithy file after several quick edits ([#307](https://github.com/smithy-lang/smithy-language-server/pull/307))
 * Fixed smithy/selectorCommand returning empty ranges instead of the ranges of shape and member names ([#287](https://github.com/smithy-lang/smithy-language-server/pull/287))
 * Fixed smithy/selectorCommand returning an empty list instead of an error for an invalid selector expression ([#290](https://github.com/smithy-lang/smithy-language-server/pull/290))
 * Fixed the server waiting 60 seconds to exit after its input stream closes ([#291](https://github.com/smithy-lang/smithy-language-server/pull/291))
