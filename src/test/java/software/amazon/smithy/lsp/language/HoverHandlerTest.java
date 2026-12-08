@@ -360,6 +360,23 @@ public class HoverHandlerTest {
         ));
     }
 
+    @Test
+    public void shapeWithUnresolvedMemberTarget() {
+        var text = TextWithPositions.from("""
+                $version: "2"
+                namespace com.foo
+                structure S {
+                    a: Missing
+                }
+                structure T {
+                    s: %S
+                }
+                """);
+
+        // Serializing a shape with an unresolved target fails, so there's no hover
+        assertThat(getHovers(text), contains(""));
+    }
+
     private static List<String> getHovers(TextWithPositions text) {
         return getHovers(text.text(), text.positions());
     }
