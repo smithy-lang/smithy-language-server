@@ -2,6 +2,10 @@
 
 ## next
 
+### Features
+
+* Added `serverInfo` with the server name and version to the `initialize` response ([#317](https://github.com/smithy-lang/smithy-language-server/pull/317))
+
 ### Bug fixes
 
 * Fixed textDocument/declaration requests failing with an internal error ([#278](https://github.com/smithy-lang/smithy-language-server/pull/278))
