@@ -19,7 +19,7 @@ import software.amazon.smithy.lsp.project.Project;
 
 /**
  * Handles computing the {@link Registration}s and {@link Unregistration}s for
- * that tell the client which files and directories to watch for changes
+ * that tell the client which files and directories to watch for changes.
  *
  * <p>The server needs to know when files are added or removed from the project's
  * sources or imports. Instead of watching the client's file system, we tell the
