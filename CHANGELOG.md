@@ -5,6 +5,7 @@
 ### Bug fixes
 
 * Fixed textDocument/declaration requests failing with an internal error ([#278](https://github.com/smithy-lang/smithy-language-server/pull/278))
+* Fixed textDocument/definition and textDocument/hover requests failing with an internal error on comments in shape bodies in files with `use` statements ([#318](https://github.com/smithy-lang/smithy-language-server/pull/318))
 * Fixed inlay hints missing when the requested range ends at the end of the document ([#279](https://github.com/smithy-lang/smithy-language-server/pull/279))
 * Fixed inlay hints ignoring the requested range when the range start is out of bounds ([#286](https://github.com/smithy-lang/smithy-language-server/pull/286))
 * Fixed diagnostics on an empty Smithy file having a negative end character ([#282](https://github.com/smithy-lang/smithy-language-server/pull/282))
