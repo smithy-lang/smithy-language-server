@@ -557,7 +557,7 @@ final class Parser extends SimpleParser {
 
                     endBlock(block);
                 }
-                case "structure", "list", "map", "union" -> {
+                case "structure", "list", "set", "map", "union" -> {
                     var block = startBlock(null);
 
                     ws();
