@@ -6,6 +6,7 @@
 package software.amazon.smithy.lsp;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -25,8 +26,10 @@ import software.amazon.smithy.lsp.project.ProjectAndFile;
 import software.amazon.smithy.lsp.project.ProjectChange;
 import software.amazon.smithy.lsp.project.ProjectFile;
 import software.amazon.smithy.lsp.project.ProjectLoader;
+import software.amazon.smithy.lsp.project.SmithyFile;
 import software.amazon.smithy.lsp.protocol.LspAdapter;
 import software.amazon.smithy.model.validation.ValidationEvent;
+import software.amazon.smithy.utils.IoUtils;
 
 /**
  * Keeps track of the state of the server.
@@ -137,14 +140,54 @@ public final class ServerState implements ManagedFiles {
         return projectAndFile;
     }
 
-    void close(String uri) {
+    /**
+     * Closes a file, which drops its project if it's detached or unresolved.
+     * The text of a closed file is what's on disk, so if a Smithy file in a
+     * project has unsaved changes, its document is reverted to the file.
+     *
+     * @param uri The URI of the file to close.
+     * @return The file, if its document was reverted, so its project needs a
+     *  rebuild, otherwise {@code null}.
+     */
+    ProjectAndFile close(String uri) {
         managedUris.remove(uri);
 
         ProjectAndFile projectAndFile = findProjectAndFile(uri);
-        if (projectAndFile != null && shouldDropOnClose(projectAndFile.project())) {
+        if (projectAndFile == null) {
+            return null;
+        }
+        if (shouldDropOnClose(projectAndFile.project())) {
             lifecycleTasks.cancelTask(uri);
             projects.remove(uri);
+            return null;
         }
+        if (projectAndFile.file() instanceof SmithyFile smithyFile && revertToDisk(smithyFile)) {
+            return projectAndFile;
+        }
+        return null;
+    }
+
+    // Returns whether the document had unsaved changes
+    private static boolean revertToDisk(SmithyFile smithyFile) {
+        // The model stores the paths of files in jars as URIs, and they're read-only
+        String path = smithyFile.path();
+        if (LspAdapter.isJarFile(path) || LspAdapter.isSmithyJarFile(path)) {
+            return false;
+        }
+        String text;
+        try {
+            text = IoUtils.readUtf8File(path);
+        } catch (UncheckedIOException e) {
+            // The file was moved or deleted, which a file event reports
+            return false;
+        }
+        Document document = smithyFile.document();
+        if (document.copyText().equals(text)) {
+            return false;
+        }
+        document.applyEdit(null, text);
+        smithyFile.reparse();
+        return true;
     }
 
     private static boolean shouldDropOnClose(Project project) {

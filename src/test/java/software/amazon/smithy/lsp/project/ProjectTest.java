@@ -8,9 +8,12 @@ package software.amazon.smithy.lsp.project;
 import static org.hamcrest.CoreMatchers.equalTo;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.allOf;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.startsWith;
 import static software.amazon.smithy.lsp.UtilMatchers.anOptionalOf;
 
 import java.net.URISyntaxException;
@@ -18,12 +21,21 @@ import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+import org.hamcrest.Matcher;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import software.amazon.smithy.lsp.ServerState;
@@ -41,6 +53,7 @@ import software.amazon.smithy.model.traits.LengthTrait;
 import software.amazon.smithy.model.traits.PatternTrait;
 import software.amazon.smithy.model.traits.TagsTrait;
 import software.amazon.smithy.model.validation.ValidatedResult;
+import software.amazon.smithy.model.validation.ValidationEvent;
 import software.amazon.smithy.model.validation.Validator;
 
 public class ProjectTest {
@@ -490,6 +503,388 @@ public class ProjectTest {
 
         assertThat(project.modelResult(), SmithyMatchers.hasValue(SmithyMatchers.hasShapeWithId("com.foo#Foo")));
         assertThat(project.modelResult().getValidationEvents(), empty());
+    }
+
+    @Test
+    public void keepsPreviousModelWhenLoadingThrows() {
+        Path root = Path.of("foo").toAbsolutePath();
+        String path = root.resolve("main.smithy").toString();
+        Project project = projectOf(root, Map.of(path, """
+                $version: "2.1"
+                namespace com.foo
+                @unknown
+                string A
+                """));
+        String uri = LspAdapter.toUri(path);
+
+        // smithy-model throws on an odd number of hex digits
+        setText(project, uri, """
+                $version: "2.1"
+                namespace com.foo
+                @unknown
+                string A
+                structure B {
+                    data: Blob = #hex "a"
+                }
+                """);
+        project.updateModelWithoutValidating(uri);
+
+        // The exception has no location, so the error is at the start of the file, and the file's
+        // events from the previous model are left out, since they're located in its previous text
+        Matcher<ValidationEvent> failure = allOf(
+                SmithyMatchers.eventWithMessage(
+                        startsWith("Failed to load model, so changes to this file aren't loaded: Odd number of hex")),
+                SmithyMatchers.eventWithSourceLocation(equalTo(new SourceLocation(path, 1, 1))));
+        assertThat(project.modelResult().getValidationEvents(), contains(failure));
+        assertThat(project.modelResult(), SmithyMatchers.hasValue(SmithyMatchers.hasShapeWithId("com.foo#A")));
+        assertThat(hasShape(project, "com.foo#B"), is(false));
+
+        // A failure that lasts keeps a single error
+        project.updateModelWithoutValidating(uri);
+
+        assertThat(project.modelResult().getValidationEvents(), contains(failure));
+
+        setText(project, uri, """
+                $version: "2.1"
+                namespace com.foo
+                @unknown
+                string A
+                structure B {
+                    data: Blob = #hex "ab"
+                }
+                """);
+        project.updateModelWithoutValidating(uri);
+
+        assertThat(project.modelResult().getValidationEvents(), contains(
+                SmithyMatchers.eventWithId(equalTo("Model.UnresolvedTrait"))));
+        assertThat(hasShape(project, "com.foo#B"), is(true));
+    }
+
+    @Test
+    public void fileUpdatedWhileTheModelFailsToLoadGetsTheErrorToo() {
+        Path root = Path.of("foo").toAbsolutePath();
+        String pathA = root.resolve("a.smithy").toString();
+        String pathB = root.resolve("b.smithy").toString();
+        Project project = projectOf(root, Map.of(
+                pathA, """
+                        $version: "2.1"
+                        namespace com.foo
+                        string A
+                        """,
+                pathB, """
+                        $version: "2.1"
+                        namespace com.foo
+                        @unknown
+                        string B
+                        """));
+        String uriA = LspAdapter.toUri(pathA);
+        String uriB = LspAdapter.toUri(pathB);
+
+        setText(project, uriA, """
+                $version: "2.1"
+                namespace com.foo
+                structure A {
+                    data: Blob = #hex "a"
+                }
+                """);
+        project.updateModelWithoutValidating(uriA);
+        setText(project, uriB, """
+                $version: "2.1"
+                namespace com.foo
+                @unknown
+                string B
+                string NewB
+                """);
+        Set<String> changedPaths = project.updateModelWithoutValidating(uriB, () -> false);
+
+        // Loading A still throws, so B's update is lost too, and B gets the error instead of its
+        // events from the previous model. A's diagnostics are unchanged.
+        assertThat(project.modelResult().getValidationEvents(), containsInAnyOrder(
+                SmithyMatchers.eventWithSourceLocation(equalTo(new SourceLocation(pathA, 1, 1))),
+                SmithyMatchers.eventWithSourceLocation(equalTo(new SourceLocation(pathB, 1, 1)))));
+        assertThat(hasShape(project, "com.foo#NewB"), is(false));
+        assertThat(changedPaths, contains(pathB));
+
+        setText(project, uriA, """
+                $version: "2.1"
+                namespace com.foo
+                structure A {
+                    data: Blob = #hex "ab"
+                }
+                """);
+        changedPaths = project.updateModelWithoutValidating(uriA, () -> false);
+
+        // B's lost update is made with A's
+        assertThat(project.modelResult().getValidationEvents(), contains(allOf(
+                SmithyMatchers.eventWithId(equalTo("Model.UnresolvedTrait")),
+                SmithyMatchers.eventWithSourceLocation(equalTo(new SourceLocation(pathB, 3, 1))))));
+        assertThat(hasShape(project, "com.foo#NewB"), is(true));
+        assertThat(changedPaths, containsInAnyOrder(pathA, pathB));
+    }
+
+    @Test
+    public void fileThatStillFailsToLoadKeepsTheErrorWhenAnotherIsFixed() {
+        Path root = Path.of("foo").toAbsolutePath();
+        String pathA = root.resolve("a.smithy").toString();
+        String pathB = root.resolve("b.smithy").toString();
+        Project project = projectOf(root, Map.of(
+                pathA, """
+                        $version: "2.1"
+                        namespace com.foo
+                        string A
+                        """,
+                pathB, """
+                        $version: "2.1"
+                        namespace com.foo
+                        string B
+                        """));
+        String uriA = LspAdapter.toUri(pathA);
+        String uriB = LspAdapter.toUri(pathB);
+
+        setText(project, uriA, """
+                $version: "2.1"
+                namespace com.foo
+                structure A {
+                    data: Blob = #hex "a"
+                }
+                """);
+        project.updateModelWithoutValidating(uriA);
+        setText(project, uriB, """
+                $version: "2.1"
+                namespace com.foo
+                structure B {
+                    data: Blob = #hex "b"
+                }
+                """);
+        project.updateModelWithoutValidating(uriB);
+        setText(project, uriA, """
+                $version: "2.1"
+                namespace com.foo
+                string A
+                """);
+        project.updateModelWithoutValidating(uriA);
+
+        // Loading B still throws, so B, which caused it, has the error, and so does A, whose fix
+        // isn't loaded
+        assertThat(project.modelResult().getValidationEvents(), containsInAnyOrder(
+                SmithyMatchers.eventWithSourceLocation(equalTo(new SourceLocation(pathA, 1, 1))),
+                SmithyMatchers.eventWithSourceLocation(equalTo(new SourceLocation(pathB, 1, 1)))));
+    }
+
+    @Test
+    public void addedFileLostToAFailureIsReloadedFromItsDocument() throws Exception {
+        Path root = Files.createTempDirectory("lost-add");
+        String pathA = root.resolve("a.smithy").toString();
+        String pathC = root.resolve("c.smithy").toString();
+        Project project = projectOf(root, Map.of(pathA, """
+                $version: "2.1"
+                namespace com.foo
+                string A
+                """));
+        Files.writeString(Path.of(pathC), """
+                $version: "2.1"
+                namespace com.foo
+                structure C {
+                    data: Blob = #hex "a"
+                }
+                """);
+        String uriC = LspAdapter.toUri(pathC);
+
+        project.updateFiles(Set.of(uriC), Set.of());
+
+        assertThat(project.modelResult().getValidationEvents(), contains(
+                SmithyMatchers.eventWithSourceLocation(equalTo(new SourceLocation(pathC, 1, 1)))));
+        assertThat(hasShape(project, "com.foo#C"), is(false));
+
+        // The added file is in the project, so its lost update is made from its document, not from disk
+        Files.delete(Path.of(pathC));
+        setText(project, uriC, """
+                $version: "2.1"
+                namespace com.foo
+                structure C {
+                    data: Blob = #hex "ab"
+                }
+                """);
+        project.updateModelWithoutValidating(LspAdapter.toUri(pathA));
+
+        assertThat(project.modelResult().getValidationEvents(), empty());
+        assertThat(hasShape(project, "com.foo#C"), is(true));
+    }
+
+    @Test
+    public void updatesLostToAFailureBeforeAssemblingAreMadeAgain() {
+        Path root = Path.of("foo").toAbsolutePath();
+        String pathA = root.resolve("a.smithy").toString();
+        String pathB = root.resolve("b.smithy").toString();
+        Project project = projectOf(root, Map.of(
+                pathA, """
+                        $version: "2"
+                        namespace com.foo
+                        string A
+                        """,
+                pathB, """
+                        $version: "2"
+                        namespace com.foo
+                        string B
+                        """));
+
+        // Reading the added file throws after b.smithy is removed from the project. With no file
+        // left to report it on, the failure is only logged.
+        project.updateFiles(Set.of(LspAdapter.toUri(root.resolve("missing.smithy").toString())),
+                Set.of(LspAdapter.toUri(pathB)));
+
+        assertThat(project.modelResult().getValidationEvents(), empty());
+        assertThat(hasShape(project, "com.foo#B"), is(true));
+
+        project.updateModelWithoutValidating(LspAdapter.toUri(pathA));
+
+        assertThat(hasShape(project, "com.foo#B"), is(false));
+    }
+
+    @Test
+    public void keepsModelLoadedWithoutValidationWhenValidationThrows() {
+        Path root = Path.of("foo").toAbsolutePath();
+        String path = root.resolve("main.smithy").toString();
+        AtomicReference<RuntimeException> failure = new AtomicReference<>();
+        Project project = projectWithFailingValidator(failure, root, Map.of(path, """
+                $version: "2"
+                namespace com.foo
+                string A
+                """));
+        String uri = LspAdapter.toUri(path);
+
+        failure.set(new NullPointerException());
+        setText(project, uri, """
+                $version: "2"
+                namespace com.foo
+                string A
+                string NewShape
+                """);
+        project.updateAndValidateModel(uri);
+
+        // An exception without a message is described by its type
+        assertThat(project.modelResult().getValidationEvents(), contains(allOf(
+                SmithyMatchers.eventWithMessage(equalTo("Failed to validate model: java.lang.NullPointerException")),
+                SmithyMatchers.eventWithSourceLocation(equalTo(new SourceLocation(path, 1, 1))))));
+        assertThat(hasShape(project, "com.foo#NewShape"), is(true));
+    }
+
+    @Test
+    public void appliesRemovalWhenValidationThrows() {
+        Path root = Path.of("foo").toAbsolutePath();
+        String pathA = root.resolve("a.smithy").toString();
+        String pathB = root.resolve("b.smithy").toString();
+        AtomicReference<RuntimeException> failure = new AtomicReference<>();
+        Project project = projectWithFailingValidator(failure, root, Map.of(
+                pathA, """
+                        $version: "2"
+                        namespace com.foo
+                        string A
+                        """,
+                pathB, """
+                        $version: "2"
+                        namespace com.foo
+                        string B
+                        """));
+
+        failure.set(new IllegalStateException("boom"));
+        project.updateFiles(Set.of(), Set.of(LspAdapter.toUri(pathB)));
+
+        // The removed file isn't in the project, so the failure is only logged
+        assertThat(project.modelResult().getValidationEvents(), empty());
+        assertThat(hasShape(project, "com.foo#B"), is(false));
+    }
+
+    @Test
+    public void logsAFailureThatKeepsHappeningAtSevereOnce() {
+        Path root = Path.of("foo").toAbsolutePath();
+        String path = root.resolve("main.smithy").toString();
+        AtomicReference<RuntimeException> failure = new AtomicReference<>();
+        Project project = projectWithFailingValidator(failure, root, Map.of(path, """
+                $version: "2"
+                namespace com.foo
+                string A
+                """));
+        String uri = LspAdapter.toUri(path);
+        // Like the copy that the parallel stream validators run in rethrows from another thread
+        failure.set(new IllegalStateException(new IllegalStateException("boom")));
+        // Records are published on the thread that logs them, so other tests' rebuilds are left out
+        Thread testThread = Thread.currentThread();
+        List<Level> levels = new ArrayList<>();
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                if (Thread.currentThread() == testThread && record.getThrown() != null) {
+                    levels.add(record.getLevel());
+                }
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        Logger logger = Logger.getLogger(Project.class.getName());
+        Level previousLevel = logger.getLevel();
+        logger.setLevel(Level.ALL);
+        logger.addHandler(handler);
+        try {
+            // Unvalidated updates in between succeed, which doesn't make the failure new again
+            project.updateAndValidateModel(uri);
+            project.updateModelWithoutValidating(uri);
+            project.updateAndValidateModel(uri);
+        } finally {
+            logger.removeHandler(handler);
+            logger.setLevel(previousLevel);
+        }
+
+        assertThat(levels, contains(Level.SEVERE, Level.FINE));
+        assertThat(project.modelResult().getValidationEvents(), contains(
+                SmithyMatchers.eventWithMessage(equalTo("Failed to validate model: boom"))));
+    }
+
+    private static Project projectOf(Path root, Map<String, String> files) {
+        return projectWithFailingValidator(new AtomicReference<>(), root, files);
+    }
+
+    // A project whose validation throws failure, when it's set
+    private static Project projectWithFailingValidator(
+            AtomicReference<RuntimeException> failure,
+            Path root,
+            Map<String, String> files
+    ) {
+        Map<String, SmithyFile> smithyFiles = new HashMap<>();
+        files.forEach((path, text) -> smithyFiles.put(path, SmithyFile.create(path, Document.of(text))));
+        Supplier<ModelAssembler> assemblerFactory = () -> Model.assembler().addValidator(model -> {
+            if (failure.get() != null) {
+                throw failure.get();
+            }
+            return List.of();
+        });
+        ModelAssembler assembler = assemblerFactory.get();
+        files.forEach(assembler::addUnparsedModel);
+        ValidatedResult<Model> modelResult = assembler.assemble();
+        return new Project(
+                root,
+                ProjectConfig.empty(),
+                BuildFiles.of(List.of()),
+                smithyFiles,
+                assemblerFactory,
+                Project.Type.DETACHED,
+                modelResult,
+                Project.RebuildIndex.create(modelResult),
+                List.of());
+    }
+
+    private static void setText(Project project, String uri, String text) {
+        project.getProjectFile(uri).document().applyEdit(null, text);
+    }
+
+    private static boolean hasShape(Project project, String id) {
+        return project.modelResult().getResult().get().getShape(ShapeId.from(id)).isPresent();
     }
 
     public static Project load(Path root) {
