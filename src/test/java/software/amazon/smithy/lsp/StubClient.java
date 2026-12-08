@@ -17,6 +17,9 @@ public final class StubClient implements LanguageClient {
     public final List<PublishDiagnosticsParams> diagnostics = new ArrayList<>();
     public List<MessageParams> shown = new ArrayList<>();
     public List<MessageParams> logged = new ArrayList<>();
+    public final List<RegistrationParams> registrations = new ArrayList<>();
+    public final List<UnregistrationParams> unregistrations = new ArrayList<>();
+    public final List<Object> capabilityRequests = new ArrayList<>();
 
     public StubClient() {
     }
@@ -25,6 +28,9 @@ public final class StubClient implements LanguageClient {
         this.diagnostics.clear();
         this.shown.clear();
         this.logged.clear();
+        this.registrations.clear();
+        this.unregistrations.clear();
+        this.capabilityRequests.clear();
     }
 
     @Override
@@ -58,11 +64,15 @@ public final class StubClient implements LanguageClient {
 
     @Override
     public CompletableFuture<Void> registerCapability(RegistrationParams params) {
+        this.registrations.add(params);
+        this.capabilityRequests.add(params);
         return CompletableFuture.completedFuture(null);
     }
 
     @Override
     public CompletableFuture<Void> unregisterCapability(UnregistrationParams params) {
+        this.unregistrations.add(params);
+        this.capabilityRequests.add(params);
         return CompletableFuture.completedFuture(null);
     }
 
