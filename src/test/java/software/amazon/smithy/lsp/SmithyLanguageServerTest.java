@@ -44,6 +44,7 @@ import org.eclipse.lsp4j.CompletionParams;
 import org.eclipse.lsp4j.DeclarationParams;
 import org.eclipse.lsp4j.Diagnostic;
 import org.eclipse.lsp4j.DidChangeTextDocumentParams;
+import org.eclipse.lsp4j.DidChangeWatchedFilesRegistrationOptions;
 import org.eclipse.lsp4j.DidOpenTextDocumentParams;
 import org.eclipse.lsp4j.DidSaveTextDocumentParams;
 import org.eclipse.lsp4j.DocumentFormattingParams;
@@ -52,13 +53,18 @@ import org.eclipse.lsp4j.FileChangeType;
 import org.eclipse.lsp4j.FormattingOptions;
 import org.eclipse.lsp4j.Hover;
 import org.eclipse.lsp4j.InitializeParams;
+import org.eclipse.lsp4j.InitializedParams;
 import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.MessageParams;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.PublishDiagnosticsParams;
 import org.eclipse.lsp4j.Range;
+import org.eclipse.lsp4j.Registration;
+import org.eclipse.lsp4j.RegistrationParams;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
 import org.eclipse.lsp4j.TextEdit;
+import org.eclipse.lsp4j.Unregistration;
+import org.eclipse.lsp4j.UnregistrationParams;
 import org.eclipse.lsp4j.jsonrpc.ResponseErrorException;
 import org.eclipse.lsp4j.jsonrpc.messages.ResponseError;
 import org.eclipse.lsp4j.jsonrpc.messages.ResponseErrorCode;
@@ -2121,6 +2127,75 @@ public class SmithyLanguageServerTest {
                 .build());
 
         assertManagedMatches(server, fooUri, Project.Type.NORMAL, workspace.getRoot());
+    }
+
+    @Test
+    public void reregistersSmithyFileWatchersOnBuildFileSave() {
+        TestWorkspace workspace = TestWorkspace.builder()
+                .withSourceDir(TestWorkspace.dir()
+                        .withPath("model")
+                        .withSourceFile("main.smithy", "namespace com.foo\n"))
+                .withSourceDir(TestWorkspace.dir()
+                        .withPath("extra")
+                        .withSourceFile("extra.smithy", "namespace com.bar\n"))
+                .withConfig(SmithyBuildConfig.builder()
+                        .version("1")
+                        .sources(List.of("model"))
+                        .build())
+                .build();
+        StubClient client = new StubClient();
+        SmithyLanguageServer server = initFromWorkspace(workspace, client);
+        server.initialized(new InitializedParams());
+
+        String buildJsonUri = workspace.getUri("smithy-build.json");
+        server.didOpen(RequestBuilders.didOpen()
+                .uri(buildJsonUri)
+                .text(workspace.readFile("smithy-build.json"))
+                .build());
+
+        List<String> globsBeforeSave = client.registrations.stream()
+                .flatMap(params -> params.getRegistrations().stream())
+                .filter(registration -> registration.getId().equals("WatchSmithyFiles"))
+                .flatMap(registration -> ((DidChangeWatchedFilesRegistrationOptions) registration
+                        .getRegisterOptions()).getWatchers().stream())
+                .map(watcher -> watcher.getGlobPattern().getLeft())
+                .toList();
+        assertThat(globsBeforeSave, hasItem(containsString("model")));
+        assertThat(globsBeforeSave, not(hasItem(containsString("extra"))));
+
+        client.clear();
+        server.didChange(RequestBuilders.didChange()
+                .uri(buildJsonUri)
+                .text("""
+                        {
+                            "version": "1.0",
+                            "sources": ["model", "extra"]
+                        }
+                        """)
+                .build());
+        server.didSave(RequestBuilders.didSave()
+                .uri(buildJsonUri)
+                .build());
+
+        assertThat(client.capabilityRequests, contains(
+                instanceOf(UnregistrationParams.class),
+                instanceOf(RegistrationParams.class)));
+        List<String> unregisteredIds = client.unregistrations.stream()
+                .flatMap(params -> params.getUnregisterations().stream())
+                .map(Unregistration::getId)
+                .toList();
+        assertThat(unregisteredIds, contains("WatchSmithyFiles"));
+
+        List<Registration> registrations = client.registrations.stream()
+                .flatMap(params -> params.getRegistrations().stream())
+                .toList();
+        assertThat(registrations, hasSize(1));
+        assertThat(registrations.getFirst().getId(), equalTo("WatchSmithyFiles"));
+        List<String> globsAfterSave = ((DidChangeWatchedFilesRegistrationOptions) registrations.getFirst()
+                .getRegisterOptions()).getWatchers().stream()
+                .map(watcher -> watcher.getGlobPattern().getLeft())
+                .toList();
+        assertThat(globsAfterSave, hasItem(containsString("extra")));
     }
 
     @Test
