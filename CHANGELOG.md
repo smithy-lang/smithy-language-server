@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+* Fixed an invalid token in a shape's body, like `structure Foo {?}`, causing the shape's closing brace to be skipped and the following shapes to be parsed as its members ([#323](https://github.com/smithy-lang/smithy-language-server/pull/323))
 * Fixed document symbols failing on an operation, service, or resource member that doesn't have a name yet, like `: Foo`. Members without a name are left out of document symbols. ([#324](https://github.com/smithy-lang/smithy-language-server/pull/324))
 * Fixed document symbols failing when a shape is left unclosed at the end of the file.
 * Fixed textDocument/declaration requests failing with an internal error ([#278](https://github.com/smithy-lang/smithy-language-server/pull/278))
