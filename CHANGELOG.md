@@ -4,7 +4,8 @@
 
 ### Bug fixes
 
-* Fixed members of IDL 1.0 `set` shapes not being parsed.
+* Fixed members of IDL 1.0 `set` shapes not being parsed. ([#319](https://github.com/smithy-lang/smithy-language-server/pull/319))
+* Fixed document symbols failing when a shape is left unclosed at the end of the file.
 * Fixed textDocument/declaration requests failing with an internal error ([#278](https://github.com/smithy-lang/smithy-language-server/pull/278))
 * Fixed inlay hints missing when the requested range ends at the end of the document ([#279](https://github.com/smithy-lang/smithy-language-server/pull/279))
 * Fixed inlay hints ignoring the requested range when the range start is out of bounds ([#286](https://github.com/smithy-lang/smithy-language-server/pull/286))
@@ -14,6 +15,7 @@
 * Fixed smithy/selectorCommand returning empty ranges instead of the ranges of shape and member names ([#287](https://github.com/smithy-lang/smithy-language-server/pull/287))
 * Fixed smithy/selectorCommand returning an empty list instead of an error for an invalid selector expression ([#290](https://github.com/smithy-lang/smithy-language-server/pull/290))
 * Fixed the server waiting 60 seconds to exit after its input stream closes ([#291](https://github.com/smithy-lang/smithy-language-server/pull/291))
+* Fixed file watchers never reporting created or deleted files on Windows ([#315](https://github.com/smithy-lang/smithy-language-server/pull/315))
 
 ### Other
 

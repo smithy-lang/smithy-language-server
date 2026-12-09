@@ -7,6 +7,7 @@ package software.amazon.smithy.lsp.language;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.allOf;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
@@ -325,6 +326,15 @@ public class DocumentSymbolTest {
         assertThat(myIntEnumBarSymbol.getSelectionRange(), hasText(document, equalTo("BAR")));
         assertThat(myIntEnumBarSymbol.getDetail(), nullValue());
         assertThat(myIntEnumBarSymbol.getChildren(), nullValue());
+    }
+
+    @Test
+    public void unclosedShapeAtEndOfDocument() {
+        var document = Document.of("namespace com.foo\nstructure S {\n    items: Foo\n");
+        List<DocumentSymbol> symbols = getDocumentSymbols(document);
+
+        assertThat(symbols.stream().map(DocumentSymbol::getName).toList(), contains("com.foo", "S"));
+        assertThat(symbols.get(1).getRange().getEnd(), equalTo(document.end()));
     }
 
     private static List<DocumentSymbol> getDocumentSymbols(Document document) {
