@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.ListIterator;
 import java.util.function.Consumer;
 import org.eclipse.lsp4j.DocumentSymbol;
+import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.SymbolInformation;
 import org.eclipse.lsp4j.SymbolKind;
 import org.eclipse.lsp4j.jsonrpc.messages.Either;
@@ -101,6 +102,9 @@ public record DocumentSymbolHandler(Document document, List<Syntax.Statement> st
             }
         }
 
+        // A member being typed may not have a name yet, but clients reject
+        // symbols without one
+        children.removeIf(child -> child.getName().isEmpty());
         return children;
     }
 
@@ -139,9 +143,16 @@ public record DocumentSymbolHandler(Document document, List<Syntax.Statement> st
                 memberDef.name().stringValue(),
                 SymbolKind.Field,
                 document.rangeOf(memberDef),
-                document.rangeOfValue(memberDef.name()),
+                nameRange(memberDef, memberDef.name()),
                 detail
         );
+    }
+
+    // An empty name has no range, but a symbol needs a selection range, so it falls
+    // back to the member's. The symbol is only built to be removed by childrenSymbols,
+    // which keeps an inline member's nested statements from being taken as its siblings.
+    private Range nameRange(Syntax.Statement member, Syntax.Ident name) {
+        return name.isEmpty() ? document.rangeOf(member) : document.rangeOfValue(name);
     }
 
     private DocumentSymbol enumMemberDefSymbol(Syntax.Statement.EnumMemberDef enumMemberDef) {
@@ -149,7 +160,7 @@ public record DocumentSymbolHandler(Document document, List<Syntax.Statement> st
                 enumMemberDef.name().stringValue(),
                 SymbolKind.EnumMember,
                 document.rangeOf(enumMemberDef),
-                document.rangeOfValue(enumMemberDef.name())
+                nameRange(enumMemberDef, enumMemberDef.name())
         );
     }
 
@@ -173,7 +184,7 @@ public record DocumentSymbolHandler(Document document, List<Syntax.Statement> st
                 nodeMemberDef.name().stringValue(),
                 SymbolKind.Property,
                 document.rangeOf(nodeMemberDef),
-                document.rangeOfValue(nodeMemberDef.name()),
+                nameRange(nodeMemberDef, nodeMemberDef.name()),
                 detail
         );
     }
@@ -186,7 +197,7 @@ public record DocumentSymbolHandler(Document document, List<Syntax.Statement> st
                 inlineMemberDef.name().stringValue(),
                 SymbolKind.Property,
                 document.rangeOf(inlineMemberDef),
-                document.rangeOfValue(inlineMemberDef.name())
+                nameRange(inlineMemberDef, inlineMemberDef.name())
         );
 
         addMemberSymbols(listIterator, inlineSymbol);
