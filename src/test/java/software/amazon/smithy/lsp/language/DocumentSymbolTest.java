@@ -344,6 +344,15 @@ public class DocumentSymbolTest {
         assertThat(symbols.stream().map(DocumentSymbol::getName).toList(), contains("com.foo", "Op"));
         assertThat(symbols.get(1).getChildren().stream().map(DocumentSymbol::getName).toList(), contains("input"));
     }
+                                   
+    @Test
+    public void unclosedShapeAtEndOfDocument() {
+        var document = Document.of("namespace com.foo\nstructure S {\n    items: Foo\n");
+        List<DocumentSymbol> symbols = getDocumentSymbols(document);
+
+        assertThat(symbols.stream().map(DocumentSymbol::getName).toList(), contains("com.foo", "S"));
+        assertThat(symbols.get(1).getRange().getEnd(), equalTo(document.end()));
+    }
 
     private static List<DocumentSymbol> getDocumentSymbols(Document document) {
         Syntax.IdlParseResult parseResult = Syntax.parseIdl(document);
