@@ -981,12 +981,11 @@ final class Parser extends SimpleParser {
 
     private void recoverToMemberStart() {
         ws();
-        while (!isIdentStart() && !is('@') && !is('$') && !eof()) {
+        // Stopping at '}' or eof leaves the end of the enclosing block to the caller
+        while (!isIdentStart() && !is('@') && !is('$') && !is('}') && !eof()) {
             skip();
             ws();
         }
-
-        throwIfEof("expected member or trait");
     }
 
     private boolean isStructuralBreakpoint() {
