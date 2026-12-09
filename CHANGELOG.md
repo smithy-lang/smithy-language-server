@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+* Fixed members of IDL 1.0 `set` shapes not being parsed. ([#319](https://github.com/smithy-lang/smithy-language-server/pull/319))
 * Fixed an invalid token in a shape's body, like `structure Foo {?}`, causing the shape's closing brace to be skipped and the following shapes to be parsed as its members ([#323](https://github.com/smithy-lang/smithy-language-server/pull/323))
 * Fixed document symbols failing when a shape is left unclosed at the end of the file.
 * Fixed textDocument/declaration requests failing with an internal error ([#278](https://github.com/smithy-lang/smithy-language-server/pull/278))

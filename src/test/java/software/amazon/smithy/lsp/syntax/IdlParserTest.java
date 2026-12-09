@@ -40,6 +40,27 @@ public class IdlParserTest {
     }
 
     @Test
+    public void parsesIdl1SetShapes() {
+        String text = """
+                $version: "1.0"
+                namespace com.foo
+                structure Foo {}
+                set Bar {
+                    member: String
+                }
+                string Baz
+                """;
+
+        assertTypesEqual(text,
+                Syntax.Statement.Type.Control,
+                Syntax.Statement.Type.Namespace,
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.ShapeDef);
+    }
+
+    @Test
     public void parsesStatements() {
         String text = """
                 $version: "2"
