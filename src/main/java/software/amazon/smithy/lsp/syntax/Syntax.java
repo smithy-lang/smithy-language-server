@@ -691,11 +691,12 @@ public final class Syntax {
         }
 
         /**
-         * An elided member definition, i.e. `$` followed by an identifier. Only
-         * appears in {@link Block}s.
+         * An elided member definition, i.e. `$` followed by an identifier, and
+         * an optional default value. Only appears in {@link Block}s.
          */
         public static final class ElidedMemberDef extends MemberStatement {
             final Ident name;
+            Node value;
 
             ElidedMemberDef(Block parent, Ident name) {
                 super(parent);
@@ -704,6 +705,14 @@ public final class Syntax {
 
             public Ident name() {
                 return name;
+            }
+
+            /**
+             * @return The possibly null default value, i.e. the node after `=`.
+             *  It isn't part of this statement's span.
+             */
+            public Node value() {
+                return value;
             }
         }
 

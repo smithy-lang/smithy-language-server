@@ -330,6 +330,22 @@ public class DocumentSymbolTest {
         assertThat(myIntEnumBarSymbol.getChildren(), nullValue());
     }
 
+    @Test
+    public void elidedMembersWithDefaults() {
+        var document = Document.of("""
+                namespace com.foo
+                structure S for R {
+                    $id = "foo"
+                    $other = Bar
+                    last: String
+                }
+                """);
+        List<DocumentSymbol> symbols = getDocumentSymbols(document);
+
+        assertThat(symbols.get(1).getChildren().stream().map(DocumentSymbol::getName).toList(),
+                contains("$id", "$other", "last"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "operation Op {\n    input: Foo\n    : Bar\n}\n",
