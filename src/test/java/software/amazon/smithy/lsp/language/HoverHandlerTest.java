@@ -377,6 +377,7 @@ public class HoverHandlerTest {
         assertThat(getHovers(text), contains(""));
     }
 
+    @Test
     public void commentInFileWithImports() {
         TextWithPositions text = TextWithPositions.from("""
                 $version: "2.0"
