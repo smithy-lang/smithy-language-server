@@ -79,6 +79,7 @@ import org.eclipse.lsp4j.RegistrationParams;
 import org.eclipse.lsp4j.RenameOptions;
 import org.eclipse.lsp4j.RenameParams;
 import org.eclipse.lsp4j.ServerCapabilities;
+import org.eclipse.lsp4j.ServerInfo;
 import org.eclipse.lsp4j.SetTraceParams;
 import org.eclipse.lsp4j.SymbolInformation;
 import org.eclipse.lsp4j.TextDocumentChangeRegistrationOptions;
@@ -171,6 +172,7 @@ public class SmithyLanguageServer implements
     private final ServerState state = new ServerState();
     private ClientCapabilities clientCapabilities;
     private ServerOptions serverOptions;
+    private String version;
 
     SmithyLanguageServer() {
     }
@@ -191,7 +193,8 @@ public class SmithyLanguageServer implements
         try {
             Properties props = new Properties();
             props.load(Objects.requireNonNull(getClass().getClassLoader().getResourceAsStream("version.properties")));
-            message += " version " + props.getProperty("version");
+            this.version = props.getProperty("version");
+            message += " version " + version;
         } catch (IOException e) {
             this.client.error("Failed to load smithy-language-server version: " + e);
         }
@@ -235,7 +238,7 @@ public class SmithyLanguageServer implements
         }
 
         LOGGER.finest("Done initialize");
-        return completedFuture(new InitializeResult(CAPABILITIES));
+        return completedFuture(new InitializeResult(CAPABILITIES, new ServerInfo("smithy-language-server", version)));
     }
 
     private void reportProjectLoadErrors(List<Exception> errors) {

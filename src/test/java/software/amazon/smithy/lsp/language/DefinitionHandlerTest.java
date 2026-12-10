@@ -348,6 +348,23 @@ public class DefinitionHandlerTest {
         assertIsShapeDef(result, result.locations.getFirst(), "string String");
     }
 
+    @Test
+    public void commentInFileWithImports() {
+        TextWithPositions text = TextWithPositions.from("""
+                $version: "2.0"
+                namespace com.foo
+                use smithy.api#documentation
+                structure Foo {
+                    /// %doc
+                    bar: String
+                    // %comment
+                    baz: String
+                }
+                """);
+        GetLocationsResult result = getLocations(text);
+        assertThat(result.locations, empty());
+    }
+
     private static void assertIsShapeDef(
             GetLocationsResult result,
             Location location,

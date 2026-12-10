@@ -557,7 +557,7 @@ final class Parser extends SimpleParser {
 
                     endBlock(block);
                 }
-                case "structure", "list", "map", "union" -> {
+                case "structure", "list", "set", "map", "union" -> {
                     var block = startBlock(null);
 
                     ws();
@@ -867,6 +867,13 @@ final class Parser extends SimpleParser {
         elidedMemberDef.start = start;
         setEnd(elidedMemberDef);
         addStatement(elidedMemberDef);
+        ws();
+
+        if (is('=')) {
+            skip();
+            elidedMemberDef.value = parseNode();
+            ws();
+        }
     }
 
     private void inlineMember(Syntax.Statement.Block parent, int start, Syntax.Ident name) {
@@ -981,12 +988,11 @@ final class Parser extends SimpleParser {
 
     private void recoverToMemberStart() {
         ws();
-        while (!isIdentStart() && !is('@') && !is('$') && !eof()) {
+        // Stopping at '}' or eof leaves the end of the enclosing block to the caller
+        while (!isIdentStart() && !is('@') && !is('$') && !is('}') && !eof()) {
             skip();
             ws();
         }
-
-        throwIfEof("expected member or trait");
     }
 
     private boolean isStructuralBreakpoint() {

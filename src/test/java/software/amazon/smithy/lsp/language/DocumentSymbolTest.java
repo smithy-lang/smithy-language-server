@@ -7,6 +7,7 @@ package software.amazon.smithy.lsp.language;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.allOf;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
@@ -18,6 +19,8 @@ import java.util.List;
 import org.eclipse.lsp4j.DocumentSymbol;
 import org.eclipse.lsp4j.SymbolKind;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.smithy.lsp.document.Document;
 import software.amazon.smithy.lsp.syntax.Syntax;
 
@@ -325,6 +328,46 @@ public class DocumentSymbolTest {
         assertThat(myIntEnumBarSymbol.getSelectionRange(), hasText(document, equalTo("BAR")));
         assertThat(myIntEnumBarSymbol.getDetail(), nullValue());
         assertThat(myIntEnumBarSymbol.getChildren(), nullValue());
+    }
+
+    @Test
+    public void elidedMembersWithDefaults() {
+        var document = Document.of("""
+                namespace com.foo
+                structure S for R {
+                    $id = "foo"
+                    $other = Bar
+                    last: String
+                }
+                """);
+        List<DocumentSymbol> symbols = getDocumentSymbols(document);
+
+        assertThat(symbols.get(1).getChildren().stream().map(DocumentSymbol::getName).toList(),
+                contains("$id", "$other", "last"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "operation Op {\n    input: Foo\n    : Bar\n}\n",
+            "operation Op {\n    input: Foo\n    := {}\n}\n",
+            "operation Op {\n    input: Foo\n    1\n}\n",
+            "service Op {\n    input: Foo\n    : Bar\n}\n"
+    })
+    public void membersWithoutNames(String shape) {
+        var document = Document.of("namespace com.foo\n" + shape);
+        List<DocumentSymbol> symbols = getDocumentSymbols(document);
+
+        assertThat(symbols.stream().map(DocumentSymbol::getName).toList(), contains("com.foo", "Op"));
+        assertThat(symbols.get(1).getChildren().stream().map(DocumentSymbol::getName).toList(), contains("input"));
+    }
+                                   
+    @Test
+    public void unclosedShapeAtEndOfDocument() {
+        var document = Document.of("namespace com.foo\nstructure S {\n    items: Foo\n");
+        List<DocumentSymbol> symbols = getDocumentSymbols(document);
+
+        assertThat(symbols.stream().map(DocumentSymbol::getName).toList(), contains("com.foo", "S"));
+        assertThat(symbols.get(1).getRange().getEnd(), equalTo(document.end()));
     }
 
     private static List<DocumentSymbol> getDocumentSymbols(Document document) {

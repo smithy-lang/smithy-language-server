@@ -234,13 +234,16 @@ public class DocumentTest {
     public void getsPositionAtIndex() {
         Document document = makeDocument("abc\ndef\nhij\n");
 
-        assertThat(makeDocument("").positionAtIndex(0), nullValue());
+        assertThat(makeDocument("").positionAtIndex(0), equalTo(new Position(0, 0)));
+        assertThat(makeDocument("").positionAtIndex(1), nullValue());
         assertThat(makeDocument("").positionAtIndex(-1), nullValue());
         assertThat(document.positionAtIndex(0), equalTo(new Position(0, 0)));
         assertThat(document.positionAtIndex(3), equalTo(new Position(0, 3)));
         assertThat(document.positionAtIndex(safeIndex(4, 1)), equalTo(new Position(1, 0)));
         assertThat(document.positionAtIndex(safeIndex(11, 2)), equalTo(new Position(2, 3)));
-        assertThat(document.positionAtIndex(safeIndex(12, 3)), nullValue());
+        assertThat(document.positionAtIndex(safeIndex(12, 3)), equalTo(document.end()));
+        assertThat(document.positionAtIndex(safeIndex(13, 3)), nullValue());
+        assertThat(makeDocument("abc").positionAtIndex(3), equalTo(new Position(0, 3)));
     }
 
     @Test
@@ -294,20 +297,23 @@ public class DocumentTest {
         Document leadingAndTrailingWs = makeDocument("\nabc\n");
         Document threeLine = makeDocument("abc\ndef\nhij\n");
 
-        assertThat(empty.lineOfIndex(0), is(-1)); // empty has no lines, so oob
+        assertThat(empty.lineOfIndex(0), is(0)); // end
         assertThat(empty.lineOfIndex(1), is(-1)); // oob
         assertThat(single.lineOfIndex(0), is(0)); // start
         assertThat(single.lineOfIndex(2), is(0)); // end
-        assertThat(single.lineOfIndex(3), is(-1)); // oob
+        assertThat(single.lineOfIndex(3), is(0)); // end of document
+        assertThat(single.lineOfIndex(4), is(-1)); // oob
         assertThat(twoLine.lineOfIndex(1), is(0)); // first line
         assertThat(twoLine.lineOfIndex(safeIndex(4, 1)), is(1)); // second line start
         assertThat(twoLine.lineOfIndex(3), is(0)); // new line
         assertThat(twoLine.lineOfIndex(safeIndex(6, 1)), is(1)); // end
-        assertThat(twoLine.lineOfIndex(safeIndex(7, 1)), is(-1)); // oob
+        assertThat(twoLine.lineOfIndex(safeIndex(7, 1)), is(1)); // end of document
+        assertThat(twoLine.lineOfIndex(safeIndex(8, 1)), is(-1)); // oob
         assertThat(leadingAndTrailingWs.lineOfIndex(0), is(0)); // new line
         assertThat(leadingAndTrailingWs.lineOfIndex(safeIndex(1, 1)), is(1)); // start of line
         assertThat(leadingAndTrailingWs.lineOfIndex(safeIndex(4, 1)), is(1)); // new line
-        assertThat(threeLine.lineOfIndex(safeIndex(12, 3)), is(-1));
+        assertThat(threeLine.lineOfIndex(safeIndex(12, 3)), is(3)); // end of document, after the last newline
+        assertThat(threeLine.lineOfIndex(safeIndex(13, 3)), is(-1));
         assertThat(threeLine.lineOfIndex(safeIndex(11, 2)), is(2));
     }
 

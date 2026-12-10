@@ -53,6 +53,7 @@ import org.eclipse.lsp4j.FileChangeType;
 import org.eclipse.lsp4j.FormattingOptions;
 import org.eclipse.lsp4j.Hover;
 import org.eclipse.lsp4j.InitializeParams;
+import org.eclipse.lsp4j.InitializeResult;
 import org.eclipse.lsp4j.InitializedParams;
 import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.MessageParams;
@@ -88,6 +89,16 @@ import software.amazon.smithy.model.traits.LengthTrait;
 import software.amazon.smithy.model.validation.Severity;
 
 public class SmithyLanguageServerTest {
+    @Test
+    public void initializeReturnsServerInfo() throws Exception {
+        SmithyLanguageServer server = new SmithyLanguageServer();
+        server.connect(new StubClient());
+        InitializeResult result = server.initialize(RequestBuilders.initialize().build()).get();
+
+        assertThat(result.getServerInfo().getName(), equalTo("smithy-language-server"));
+        assertThat(result.getServerInfo().getVersion(), equalTo(Files.readString(Path.of("VERSION")).trim()));
+    }
+
     @Test
     public void runsSelector() throws Exception {
         String model = safeString("""

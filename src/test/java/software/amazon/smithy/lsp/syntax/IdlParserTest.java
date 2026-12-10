@@ -10,6 +10,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.instanceOf;
+import static org.hamcrest.Matchers.nullValue;
 import static software.amazon.smithy.lsp.document.DocumentTest.safeString;
 
 import java.util.List;
@@ -37,6 +38,27 @@ public class IdlParserTest {
                 Syntax.Statement.Type.TraitApplication,
                 Syntax.Statement.Type.ShapeDef,
                 Syntax.Statement.Type.MemberDef);
+    }
+
+    @Test
+    public void parsesIdl1SetShapes() {
+        String text = """
+                $version: "1.0"
+                namespace com.foo
+                structure Foo {}
+                set Bar {
+                    member: String
+                }
+                string Baz
+                """;
+
+        assertTypesEqual(text,
+                Syntax.Statement.Type.Control,
+                Syntax.Statement.Type.Namespace,
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.ShapeDef);
     }
 
     @Test
@@ -507,6 +529,16 @@ public class IdlParserTest {
     }
 
     @Test
+    public void badMemberHitEof() {
+        String text = "structure S {\n    ?";
+        Syntax.IdlParseResult parse = Syntax.parseIdl(Document.of(text));
+
+        var block = (Syntax.Statement.Block) parse.statements().get(1);
+        assertThat(block.end, equalTo(text.length()));
+        assertThat(parse.errors().getLast().message(), equalTo("expected }"));
+    }
+
+    @Test
     public void goodTraitWithIdent() {
         String text = "@a(b)";
         Document document = Document.of(text);
@@ -740,6 +772,28 @@ public class IdlParserTest {
     }
 
     @Test
+    public void parsesElidedMemberDefaults() {
+        Syntax.IdlParseResult parse = Syntax.parseIdl(Document.of("""
+                structure S for R {
+                    $id = "foo"
+                    $other
+                    last: String
+                }
+                """));
+
+        assertThat(parse.errors(), hasSize(0));
+        assertThat(getTypes(parse), contains(
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.ForResource,
+                Syntax.Statement.Type.ElidedMemberDef,
+                Syntax.Statement.Type.ElidedMemberDef,
+                Syntax.Statement.Type.MemberDef));
+        var id = (Syntax.Statement.ElidedMemberDef) parse.statements().get(3);
+        assertThat(((Syntax.Node.Str) id.value()).stringValue(), equalTo("foo"));
+        assertThat(((Syntax.Statement.ElidedMemberDef) parse.statements().get(4)).value(), nullValue());
+    }
+
+    @Test
     public void badTraitWithArrWithoutLeftBrace() {
         String text = "@test(a,b,c])";
         Document document = Document.of(text);
@@ -859,8 +913,17 @@ public class IdlParserTest {
             new InvalidSyntaxTestCase(
                     "enum using invalid value",
                     "enum Foo {?}",
-                    List.of("unexpected token ? expected trait or member", "expected member or trait"),
+                    List.of("unexpected token ? expected trait or member"),
                     List.of(Syntax.Statement.Type.ShapeDef, Syntax.Statement.Type.Block)
+            ),
+            new InvalidSyntaxTestCase(
+                    "enum using invalid value followed by shape",
+                    "enum Foo {?}\nstring Bar",
+                    List.of("unexpected token ? expected trait or member"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.ShapeDef)
             ),
             new InvalidSyntaxTestCase(
                     "regular shape missing {",
@@ -870,6 +933,15 @@ public class IdlParserTest {
                             Syntax.Statement.Type.ShapeDef,
                             Syntax.Statement.Type.Block,
                             Syntax.Statement.Type.MemberDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "regular shape missing { followed by shape",
+                    "structure Foo }\nstring Bar",
+                    List.of("expected {"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.ShapeDef)
             ),
             new InvalidSyntaxTestCase(
                     "regular shape missing }",
@@ -900,8 +972,17 @@ public class IdlParserTest {
             new InvalidSyntaxTestCase(
                     "regular shape with invalid member",
                     "structure Foo {?}",
-                    List.of("unexpected token ? expected trait or member", "expected member or trait"),
+                    List.of("unexpected token ? expected trait or member"),
                     List.of(Syntax.Statement.Type.ShapeDef, Syntax.Statement.Type.Block)
+            ),
+            new InvalidSyntaxTestCase(
+                    "regular shape with invalid member followed by shape",
+                    "structure Foo {?}\nstring Bar",
+                    List.of("unexpected token ? expected trait or member"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.ShapeDef)
             ),
             new InvalidSyntaxTestCase(
                     "op with inline missing {",
