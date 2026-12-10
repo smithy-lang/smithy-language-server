@@ -10,6 +10,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.instanceOf;
+import static org.hamcrest.Matchers.nullValue;
 import static software.amazon.smithy.lsp.document.DocumentTest.safeString;
 
 import java.util.List;
@@ -768,6 +769,28 @@ public class IdlParserTest {
         assertThat(document.copySpan(statements.get(0).start, statements.get(0).end), equalTo("structure a"));
         assertThat(document.copySpan(statements.get(2).start, statements.get(2).end), equalTo("foo:"));
         assertThat(document.copySpan(statements.get(3).start, statements.get(3).end), equalTo("$bar"));
+    }
+
+    @Test
+    public void parsesElidedMemberDefaults() {
+        Syntax.IdlParseResult parse = Syntax.parseIdl(Document.of("""
+                structure S for R {
+                    $id = "foo"
+                    $other
+                    last: String
+                }
+                """));
+
+        assertThat(parse.errors(), hasSize(0));
+        assertThat(getTypes(parse), contains(
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.ForResource,
+                Syntax.Statement.Type.ElidedMemberDef,
+                Syntax.Statement.Type.ElidedMemberDef,
+                Syntax.Statement.Type.MemberDef));
+        var id = (Syntax.Statement.ElidedMemberDef) parse.statements().get(3);
+        assertThat(((Syntax.Node.Str) id.value()).stringValue(), equalTo("foo"));
+        assertThat(((Syntax.Statement.ElidedMemberDef) parse.statements().get(4)).value(), nullValue());
     }
 
     @Test
