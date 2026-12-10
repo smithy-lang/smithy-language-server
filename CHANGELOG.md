@@ -2,6 +2,10 @@
 
 ## next
 
+### Features
+
+* Added `serverInfo` with the server name and version to the `initialize` response ([#317](https://github.com/smithy-lang/smithy-language-server/pull/317))
+
 ### Bug fixes
 
 * Fixed members of IDL 1.0 `set` shapes not being parsed. ([#319](https://github.com/smithy-lang/smithy-language-server/pull/319))
