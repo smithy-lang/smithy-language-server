@@ -26,8 +26,10 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import org.eclipse.lsp4j.ClientCapabilities;
@@ -518,9 +520,9 @@ public class SmithyLanguageServer implements
                 //  is kinda annoying.
                 // Report any parse/shape/trait loading errors
                 BooleanSupplier isSuperseded = state.lifecycleTasks().startRebuild(uri);
-                CompletableFuture<Void> future = CompletableFuture
-                        .runAsync(() -> project.updateModelWithoutValidating(uri, isSuperseded))
-                        .thenRunAsync(() -> sendFileDiagnostics(projectAndFile));
+                CompletableFuture<Void> future = rebuildProject(projectAndFile,
+                        () -> project.updateModelWithoutValidating(uri, isSuperseded))
+                        .thenRunAsync(() -> publishFileDiagnostics(projectAndFile));
 
                 state.lifecycleTasks().putTask(uri, future);
             }
@@ -552,7 +554,16 @@ public class SmithyLanguageServer implements
         LOGGER.finest("DidClose");
 
         String uri = params.getTextDocument().getUri();
-        state.close(uri);
+        ProjectAndFile reverted = state.close(uri);
+        if (reverted != null) {
+            // The model has the discarded changes, and if they failed to load, every update would
+            // load them again and fail
+            state.lifecycleTasks().cancelTask(uri);
+            Project project = reverted.project();
+            BooleanSupplier isSuperseded = state.lifecycleTasks().startRebuild(uri);
+            state.lifecycleTasks().putTask(uri, rebuildProject(reverted,
+                    () -> project.updateAndValidateModel(uri, isSuperseded)));
+        }
     }
 
     @Override
@@ -579,9 +590,9 @@ public class SmithyLanguageServer implements
             sendFileDiagnosticsForManagedDocuments();
         } else {
             BooleanSupplier isSuperseded = state.lifecycleTasks().startRebuild(uri);
-            CompletableFuture<Void> future = CompletableFuture
-                    .runAsync(() -> project.updateAndValidateModel(uri, isSuperseded))
-                    .thenRunAsync(() -> sendFileDiagnostics(projectAndFile));
+            CompletableFuture<Void> future = rebuildProject(projectAndFile,
+                    () -> project.updateAndValidateModel(uri, isSuperseded))
+                    .thenRunAsync(() -> publishFileDiagnostics(projectAndFile));
             state.lifecycleTasks().putTask(uri, future);
         }
     }
@@ -828,12 +839,39 @@ public class SmithyLanguageServer implements
         }
     }
 
+    // Runs update, which rebuilds the project of a Smithy file, then sends the diagnostics of the other
+    // open files in the project whose diagnostics a load failure changed. They're sent in the same
+    // stage as update, not a later one, since a later didChange of the file cancels the stages that
+    // haven't run yet, and the next rebuild won't report those files again.
+    private CompletableFuture<Void> rebuildProject(ProjectAndFile projectAndFile, Supplier<Set<String>> update) {
+        // The managed files are only read on this thread
+        List<ProjectAndFile> otherManaged = new ArrayList<>();
+        for (ProjectAndFile managed : state.getAllManaged()) {
+            if (managed != null
+                    && managed.project() == projectAndFile.project()
+                    && !managed.uri().equals(projectAndFile.uri())) {
+                otherManaged.add(managed);
+            }
+        }
+        return CompletableFuture
+                .runAsync(() -> {
+                    Set<String> changedPaths = update.get();
+                    for (ProjectAndFile managed : otherManaged) {
+                        if (changedPaths.contains(managed.file().path())) {
+                            publishFileDiagnostics(managed);
+                        }
+                    }
+                });
+    }
+
     private CompletableFuture<Void> sendFileDiagnostics(ProjectAndFile projectAndFile) {
-        return CompletableFuture.runAsync(() -> {
-            List<Diagnostic> diagnostics = SmithyDiagnostics.getFileDiagnostics(
-                    projectAndFile, this.serverOptions.getMinimumSeverity());
-            var publishDiagnosticsParams = new PublishDiagnosticsParams(projectAndFile.uri(), diagnostics);
-            client.publishDiagnostics(publishDiagnosticsParams);
-        });
+        return CompletableFuture.runAsync(() -> publishFileDiagnostics(projectAndFile));
+    }
+
+    private void publishFileDiagnostics(ProjectAndFile projectAndFile) {
+        List<Diagnostic> diagnostics = SmithyDiagnostics.getFileDiagnostics(
+                projectAndFile, this.serverOptions.getMinimumSeverity());
+        var publishDiagnosticsParams = new PublishDiagnosticsParams(projectAndFile.uri(), diagnostics);
+        client.publishDiagnostics(publishDiagnosticsParams);
     }
 }

@@ -11,11 +11,13 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import software.amazon.smithy.lsp.document.Document;
@@ -47,11 +49,18 @@ public final class Project {
     private final Map<String, SmithyFile> smithyFiles;
     private final Supplier<ModelAssembler> assemblerFactory;
     private final Type type;
-    // Held for a whole rebuild so rebuilds run one at a time. A rebuild reads modelResult,
-    // rebuildIndex, and the document text, and writes modelResult, rebuildIndex, and smithyFiles.
+    // Held for a whole rebuild so rebuilds run one at a time. A rebuild reads the document text, and
+    // reads and writes modelResult, rebuildIndex, assembledResult, loadFailures, loggedFailure, and
+    // smithyFiles. Only rebuilds access assembledResult, loadFailures, and loggedFailure, so they
+    // aren't volatile.
     private final Object rebuildLock = new Object();
     private volatile ValidatedResult<Model> modelResult;
     private volatile RebuildIndex rebuildIndex;
+    // The result of the last successful assembly, which modelResult is with loadFailures applied
+    private ValidatedResult<Model> assembledResult;
+    private LoadFailures loadFailures = LoadFailures.NONE;
+    // The message of the last failure that was logged
+    private String loggedFailure = "";
     private volatile List<ValidationEvent> configEvents;
 
     Project(
@@ -73,6 +82,7 @@ public final class Project {
         this.type = type;
         this.modelResult = modelResult;
         this.rebuildIndex = rebuildIndex;
+        this.assembledResult = modelResult;
         this.configEvents = configEvents;
     }
 
@@ -236,9 +246,13 @@ public final class Project {
      * @param uri The URI of the Smithy file to update
      * @param isSuperseded Checked once no other rebuild is running. If it returns
      *                     {@code true}, the model isn't updated.
+     * @return The paths of the files, possibly other than {@code uri}'s, whose
+     *  diagnostics changed because a load failure started, changed, or ended.
+     *  See {@link LoadFailures}.
      */
-    public void updateModelWithoutValidating(String uri, BooleanSupplier isSuperseded) {
-        updateFiles(Collections.emptySet(), Collections.emptySet(), Collections.singleton(uri), false, isSuperseded);
+    public Set<String> updateModelWithoutValidating(String uri, BooleanSupplier isSuperseded) {
+        return updateFiles(Collections.emptySet(), Collections.emptySet(), Collections.singleton(uri), false,
+                isSuperseded);
     }
 
     /**
@@ -257,9 +271,13 @@ public final class Project {
      * @param uri The URI of the Smithy file to update
      * @param isSuperseded Checked once no other rebuild is running. If it returns
      *                     {@code true}, the model isn't updated.
+     * @return The paths of the files, possibly other than {@code uri}'s, whose
+     *  diagnostics changed because a load failure started, changed, or ended.
+     *  See {@link LoadFailures}.
      */
-    public void updateAndValidateModel(String uri, BooleanSupplier isSuperseded) {
-        updateFiles(Collections.emptySet(), Collections.emptySet(), Collections.singleton(uri), true, isSuperseded);
+    public Set<String> updateAndValidateModel(String uri, BooleanSupplier isSuperseded) {
+        return updateFiles(Collections.emptySet(), Collections.emptySet(), Collections.singleton(uri), true,
+                isSuperseded);
     }
 
     /**
@@ -281,14 +299,21 @@ public final class Project {
      *
      * <p>Added files are assumed to not be managed by the client, and are loaded from disk.
      *
+     * <p>If assembling the model throws, but the model loads without validation,
+     * it's kept unvalidated. Otherwise the previous model is kept, and the updates
+     * are made again on the next update. Either way, an error for the failure is
+     * reported; see {@link LoadFailures} for which files get it.
+     *
      * @param addUris URIs of files to add
      * @param removeUris URIs of files to remove
      * @param changeUris URIs of files that changed
      * @param validate Whether to run model validation.
      * @param isSuperseded Checked once no other rebuild is running. If it returns
      *                     {@code true}, the model isn't updated.
+     * @return The paths of the files whose diagnostics changed because a load
+     *  failure started, changed, or ended.
      */
-    private void updateFiles(
+    private Set<String> updateFiles(
             Set<String> addUris,
             Set<String> removeUris,
             Set<String> changeUris,
@@ -298,7 +323,7 @@ public final class Project {
         synchronized (rebuildLock) {
             if (isSuperseded.getAsBoolean()) {
                 LOGGER.finest("Skipping superseded update of " + changeUris);
-                return;
+                return Set.of();
             }
             if (modelResult.getResult().isEmpty()) {
                 // TODO: If there's no model, we didn't collect the smithy files (so no document), so I'm thinking
@@ -306,79 +331,139 @@ public final class Project {
                 //  just compute the shapes later?
                 LOGGER.severe("Attempted to update files in project with no model: "
                               + addUris + " " + removeUris + " " + changeUris);
-                return;
+                return Set.of();
             }
 
             if (addUris.isEmpty() && removeUris.isEmpty() && changeUris.isEmpty()) {
                 LOGGER.info("No files provided to update");
-                return;
+                return Set.of();
             }
 
             Model currentModel = modelResult.getResult().get(); // unwrap would throw if the model is broken
-            ModelAssembler assembler = assemblerFactory.get();
 
             // So we don't have to recompute the paths later
-            Set<String> removedPaths = new HashSet<>(removeUris.size());
+            Set<String> removedPaths = toPaths(removeUris);
+            Set<String> changedPaths = toPaths(changeUris);
+            Set<String> addedPaths = toPaths(addUris);
 
-            Set<String> visited = new HashSet<>();
+            // Updates lost when the model last failed to load are made again
+            LoadFailures previousFailures = this.loadFailures;
+            for (String stalePath : previousFailures.stalePaths()) {
+                (smithyFiles.containsKey(stalePath) ? changedPaths : removedPaths).add(stalePath);
+            }
+            Set<String> updatedPaths = new HashSet<>(changedPaths);
+            updatedPaths.addAll(removedPaths);
+            updatedPaths.addAll(addedPaths);
 
-            if (!removeUris.isEmpty() || !changeUris.isEmpty()) {
-                Model.Builder builder = prepBuilderForReload(currentModel);
+            // The updates count as lost until the model is assembled, so if anything below throws,
+            // even an Error, which isn't caught, they're made again on the next update
+            this.loadFailures = previousFailures.withStalePaths(updatedPaths);
 
-                for (String uri : removeUris) {
-                    String path = LspAdapter.toPath(uri);
-                    removedPaths.add(path);
-
-                    removeFileForReload(assembler, builder, path, visited);
-                    removeDependentsForReload(assembler, builder, path, visited);
-
-                    // Note: no need to remove anything from sources/imports, since they're
-                    //  based on what's in the build files.
-                    smithyFiles.remove(path);
-                }
-
-                for (String uri : changeUris) {
-                    String path = LspAdapter.toPath(uri);
-
-                    removeFileForReload(assembler, builder, path, visited);
-                    removeDependentsForReload(assembler, builder, path, visited);
-                }
-
-                // visited will be a superset of removePaths
-                addRemainingMetadataForReload(builder, visited);
-
-                assembler.addModel(builder.build());
-
-                for (String visitedPath : visited) {
-                    // Only add back stuff we aren't trying to remove.
-                    // Only removed paths will have had their SmithyFile removed.
-                    if (!removedPaths.contains(visitedPath)) {
-                        assembler.addUnparsedModel(visitedPath, smithyFiles.get(visitedPath).document().copyText());
+            LoadFailures failures;
+            RuntimeException failure = null;
+            try {
+                ModelAssembler assembler = prepareReload(currentModel, removedPaths, changedPaths, addedPaths);
+                ValidatedResult<Model> result = null;
+                if (validate) {
+                    try {
+                        result = assembler.assemble();
+                    } catch (RuntimeException e) {
+                        failure = e;
                     }
                 }
-            } else {
-                assembler.addModel(currentModel);
+                if (result == null) {
+                    // Validation is off, or assembling with it threw, maybe in a validator, so the
+                    // model may still load without it, which keeps the updates. A validated update,
+                    // like on save or on a file event, that fails to load assembles twice.
+                    result = assembler.disableValidation().assemble();
+                }
+                RebuildIndex index = this.rebuildIndex.recompute(result);
+                this.assembledResult = result;
+                this.rebuildIndex = index;
+                failures = failure == null
+                        ? LoadFailures.NONE
+                        : LoadFailures.validationFailed(failure, updatedPaths, smithyFiles.keySet());
+            } catch (RuntimeException e) {
+                // The exception has no source location, so the previous model is kept
+                failure = e;
+                failures = LoadFailures.loadFailed(e, updatedPaths, smithyFiles.keySet());
             }
-
-            for (String uri : addUris) {
-                String path = LspAdapter.toPath(uri);
-                String text = IoUtils.readUtf8File(path);
-
-                // TODO: Inefficient ?
-                Document document = Document.of(text);
-                SmithyFile smithyFile = SmithyFile.create(path, document);
-                this.smithyFiles.put(path, smithyFile);
-
-                assembler.addUnparsedModel(path, text);
+            if (failure != null) {
+                // The model is rebuilt on every change, so a failure that lasts is logged at SEVERE once
+                Level level = failures.message().equals(loggedFailure) ? Level.FINE : Level.SEVERE;
+                LOGGER.log(level, "Failed to assemble the model of the project at " + root, failure);
+                loggedFailure = failures.message();
             }
-
-            if (!validate) {
-                assembler.disableValidation();
-            }
-
-            this.modelResult = assembler.assemble();
-            this.rebuildIndex = this.rebuildIndex.recompute(this.modelResult);
+            this.loadFailures = failures;
+            this.modelResult = failures.applyTo(assembledResult);
+            return failures.pathsChangedSince(previousFailures);
         }
+    }
+
+    // Prepares an assembler that reloads the changed and added files into the current model,
+    // without the removed files, and updates smithyFiles to match
+    private ModelAssembler prepareReload(
+            Model currentModel,
+            Set<String> removedPaths,
+            Set<String> changedPaths,
+            Set<String> addedPaths
+    ) {
+        ModelAssembler assembler = assemblerFactory.get();
+        Set<String> visited = new HashSet<>();
+
+        if (!removedPaths.isEmpty() || !changedPaths.isEmpty()) {
+            Model.Builder builder = prepBuilderForReload(currentModel);
+
+            for (String path : removedPaths) {
+                removeFileForReload(assembler, builder, path, visited);
+                removeDependentsForReload(assembler, builder, path, visited);
+
+                // Note: no need to remove anything from sources/imports, since they're
+                //  based on what's in the build files.
+                smithyFiles.remove(path);
+            }
+
+            for (String path : changedPaths) {
+                removeFileForReload(assembler, builder, path, visited);
+                removeDependentsForReload(assembler, builder, path, visited);
+            }
+
+            // visited will be a superset of removePaths
+            addRemainingMetadataForReload(builder, visited);
+
+            assembler.addModel(builder.build());
+
+            for (String visitedPath : visited) {
+                // Only add back stuff we aren't trying to remove.
+                // Only removed paths will have had their SmithyFile removed.
+                if (!removedPaths.contains(visitedPath)) {
+                    assembler.addUnparsedModel(visitedPath, smithyFiles.get(visitedPath).document().copyText());
+                }
+            }
+        } else {
+            assembler.addModel(currentModel);
+        }
+
+        for (String path : addedPaths) {
+            String text = IoUtils.readUtf8File(path);
+
+            // TODO: Inefficient ?
+            Document document = Document.of(text);
+            SmithyFile smithyFile = SmithyFile.create(path, document);
+            this.smithyFiles.put(path, smithyFile);
+
+            assembler.addUnparsedModel(path, text);
+        }
+
+        return assembler;
+    }
+
+    private static Set<String> toPaths(Set<String> uris) {
+        Set<String> paths = new LinkedHashSet<>(uris.size());
+        for (String uri : uris) {
+            paths.add(LspAdapter.toPath(uri));
+        }
+        return paths;
     }
 
     // This mainly exists to explain why we remove the metadata
