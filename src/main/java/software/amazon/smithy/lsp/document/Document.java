@@ -95,9 +95,14 @@ public final class Document {
     /**
      * @param idx Index to find the line of
      * @return The line that {@code idx} is within or {@code -1} if the line
-     *  doesn't exist
+     *  doesn't exist. The end of the document, {@link #length()}, is within
+     *  the last line.
      */
     public int lineOfIndex(int idx) {
+        if (idx == length()) {
+            return lastLine();
+        }
+
         int low = 0;
         int up = lastLine();
 
@@ -166,7 +171,8 @@ public final class Document {
     /**
      * @param index The index to find the position of
      * @return The position of the index in this document, or {@code null} if
-     *  the index is out of bounds
+     *  the index is out of bounds. The end of the document, {@link #length()},
+     *  is at {@link #end()}.
      */
     public Position positionAtIndex(int index) {
         int line = lineOfIndex(index);
@@ -188,20 +194,13 @@ public final class Document {
             return null;
         }
 
-        // The start is inclusive, so it should be within the bounds of the document
+        // Either may be the end of the document, i.e. its length, which has a position too
         Position startPos = positionAtIndex(start);
         if (startPos == null) {
             return null;
         }
 
-        Position endPos;
-        if (end == length()) {
-            endPos = end();
-        } else {
-            endPos = positionAtIndex(end);
-        }
-
-        return new Range(startPos, endPos);
+        return new Range(startPos, positionAtIndex(end));
     }
 
     /**

@@ -41,6 +41,27 @@ public class IdlParserTest {
     }
 
     @Test
+    public void parsesIdl1SetShapes() {
+        String text = """
+                $version: "1.0"
+                namespace com.foo
+                structure Foo {}
+                set Bar {
+                    member: String
+                }
+                string Baz
+                """;
+
+        assertTypesEqual(text,
+                Syntax.Statement.Type.Control,
+                Syntax.Statement.Type.Namespace,
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.ShapeDef);
+    }
+
+    @Test
     public void parsesStatements() {
         String text = """
                 $version: "2"
@@ -508,6 +529,16 @@ public class IdlParserTest {
     }
 
     @Test
+    public void badMemberHitEof() {
+        String text = "structure S {\n    ?";
+        Syntax.IdlParseResult parse = Syntax.parseIdl(Document.of(text));
+
+        var block = (Syntax.Statement.Block) parse.statements().get(1);
+        assertThat(block.end, equalTo(text.length()));
+        assertThat(parse.errors().getLast().message(), equalTo("expected }"));
+    }
+
+    @Test
     public void goodTraitWithIdent() {
         String text = "@a(b)";
         Document document = Document.of(text);
@@ -882,8 +913,17 @@ public class IdlParserTest {
             new InvalidSyntaxTestCase(
                     "enum using invalid value",
                     "enum Foo {?}",
-                    List.of("unexpected token ? expected trait or member", "expected member or trait"),
+                    List.of("unexpected token ? expected trait or member"),
                     List.of(Syntax.Statement.Type.ShapeDef, Syntax.Statement.Type.Block)
+            ),
+            new InvalidSyntaxTestCase(
+                    "enum using invalid value followed by shape",
+                    "enum Foo {?}\nstring Bar",
+                    List.of("unexpected token ? expected trait or member"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.ShapeDef)
             ),
             new InvalidSyntaxTestCase(
                     "regular shape missing {",
@@ -893,6 +933,15 @@ public class IdlParserTest {
                             Syntax.Statement.Type.ShapeDef,
                             Syntax.Statement.Type.Block,
                             Syntax.Statement.Type.MemberDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "regular shape missing { followed by shape",
+                    "structure Foo }\nstring Bar",
+                    List.of("expected {"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.ShapeDef)
             ),
             new InvalidSyntaxTestCase(
                     "regular shape missing }",
@@ -923,8 +972,17 @@ public class IdlParserTest {
             new InvalidSyntaxTestCase(
                     "regular shape with invalid member",
                     "structure Foo {?}",
-                    List.of("unexpected token ? expected trait or member", "expected member or trait"),
+                    List.of("unexpected token ? expected trait or member"),
                     List.of(Syntax.Statement.Type.ShapeDef, Syntax.Statement.Type.Block)
+            ),
+            new InvalidSyntaxTestCase(
+                    "regular shape with invalid member followed by shape",
+                    "structure Foo {?}\nstring Bar",
+                    List.of("unexpected token ? expected trait or member"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.ShapeDef)
             ),
             new InvalidSyntaxTestCase(
                     "op with inline missing {",

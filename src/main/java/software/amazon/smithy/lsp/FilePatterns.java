@@ -114,7 +114,9 @@ final class FilePatterns {
     private static String getSmithyFilePattern(Path path, EnumSet<SmithyFilePatternOptions> options) {
         String glob = path.toString();
         if (glob.endsWith(".smithy") || glob.endsWith(".json")) {
-            return escapeBackslashes(glob);
+            return options.contains(SmithyFilePatternOptions.IS_PATH_MATCHER_PATTERN)
+                    ? escapeBackslashes(glob)
+                    : toClientPattern(glob);
         }
 
         if (!glob.endsWith(File.separator)) {
@@ -132,7 +134,9 @@ final class FilePatterns {
             }
         }
 
-        return escapeBackslashes(glob);
+        return options.contains(SmithyFilePatternOptions.IS_PATH_MATCHER_PATTERN)
+                ? escapeBackslashes(glob)
+                : toClientPattern(glob);
     }
 
     // Patterns for the workspace need to match on all build files in all subdirectories,
@@ -151,12 +155,21 @@ final class FilePatterns {
             }
         }
 
-        return escapeBackslashes(rootString + "{" + String.join(",", BuildFileType.ALL_FILENAMES) + "}");
+        String pattern = rootString + "{" + String.join(",", BuildFileType.ALL_FILENAMES) + "}";
+        return options.contains(BuildFilePatternOptions.IS_PATH_MATCHER_PATTERN)
+                ? escapeBackslashes(pattern)
+                : toClientPattern(pattern);
     }
 
     // In glob patterns, '\' is an escape character, so it needs to escaped
     // itself to work as a separator (i.e. for windows)
     private static String escapeBackslashes(String pattern) {
         return pattern.replace("\\", "\\\\");
+    }
+
+    // Clients like VS Code treat '\' in glob patterns literally instead of as a
+    // separator, so patterns sent to the client use '/' (i.e. for windows)
+    private static String toClientPattern(String pattern) {
+        return pattern.replace(File.separator, "/");
     }
 }
