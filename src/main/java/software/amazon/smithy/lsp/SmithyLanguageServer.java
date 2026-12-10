@@ -191,7 +191,7 @@ public class SmithyLanguageServer implements
         try {
             Properties props = new Properties();
             props.load(Objects.requireNonNull(getClass().getClassLoader().getResourceAsStream("version.properties")));
-            version = props.getProperty("version");
+            this.version = props.getProperty("version");
             message += " version " + version;
         } catch (IOException e) {
             this.client.error("Failed to load smithy-language-server version: " + e);
