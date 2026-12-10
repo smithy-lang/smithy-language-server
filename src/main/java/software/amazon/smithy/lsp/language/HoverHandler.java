@@ -10,6 +10,7 @@ import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.logging.Logger;
 import java.util.regex.Matcher;
 import org.eclipse.lsp4j.Hover;
 import org.eclipse.lsp4j.HoverParams;
@@ -39,6 +40,8 @@ public final class HoverHandler {
      * Empty markdown hover content.
      */
     public static final Hover EMPTY = new Hover(new MarkupContent("markdown", ""));
+
+    private static final Logger LOGGER = Logger.getLogger(HoverHandler.class.getName());
 
     private final Project project;
     private final IdlFile smithyFile;
@@ -285,7 +288,15 @@ public final class HoverHandler {
                 // .traitFilter(trait -> !trait.toShapeId().equals(DocumentationTrait.ID))
                 .serializePrelude()
                 .build();
-        Map<Path, String> serialized = serializer.serialize(model);
+        Map<Path, String> serialized;
+        try {
+            serialized = serializer.serialize(model);
+        } catch (RuntimeException e) {
+            // The serializer may fail on models that are invalid, for example
+            // because a member targets a shape that doesn't exist yet.
+            LOGGER.fine(() -> "Failed to serialize " + shape.getId() + " for hover: " + e);
+            return null;
+        }
         Path path = Paths.get(shape.getId().getNamespace() + ".smithy");
         if (!serialized.containsKey(path)) {
             return null;

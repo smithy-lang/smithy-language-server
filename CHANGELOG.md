@@ -8,6 +8,7 @@
 
 ### Bug fixes
 
+* Fixed hover failing on shapes with members that target shapes that don't exist. ([#322](https://github.com/smithy-lang/smithy-language-server/pull/322))
 * Fixed the default value of an elided member, like `$id = "foo"`, being parsed as another member, which showed up in document symbols. ([#321](https://github.com/smithy-lang/smithy-language-server/pull/321))
 * Fixed members of IDL 1.0 `set` shapes not being parsed. ([#319](https://github.com/smithy-lang/smithy-language-server/pull/319))
 * Fixed an invalid token in a shape's body, like `structure Foo {?}`, causing the shape's closing brace to be skipped and the following shapes to be parsed as its members ([#323](https://github.com/smithy-lang/smithy-language-server/pull/323))
