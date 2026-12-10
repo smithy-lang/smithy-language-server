@@ -6,6 +6,8 @@
 package software.amazon.smithy.lsp;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
 import static software.amazon.smithy.lsp.UtilMatchers.canMatchPath;
@@ -17,6 +19,7 @@ import java.nio.file.PathMatcher;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import software.amazon.smithy.build.model.SmithyBuildConfig;
+import software.amazon.smithy.lsp.project.BuildFileType;
 import software.amazon.smithy.lsp.project.Project;
 import software.amazon.smithy.lsp.project.ProjectTest;
 import software.amazon.smithy.utils.ListUtils;
@@ -107,6 +110,40 @@ public class FilePatternsTest {
         assertThat(matchers, hasItem(canMatchPath(workspace.getRoot().resolve("other/abc.smithy"))));
         assertThat(matchers, hasItem(canMatchPath(workspace.getRoot().resolve("other/foo/abc.smithy"))));
         assertThat(matchers, hasItem(canMatchPath(workspace.getRoot().resolve("abc.smithy"))));
+    }
+
+    @Test
+    public void smithyFileWatchPatternsUseForwardSlashes() {
+        TestWorkspace workspace = TestWorkspace.builder()
+                .withSourceDir(new TestWorkspace.Dir()
+                        .withPath("foo")
+                        .withSourceFile("foo.smithy", ""))
+                .withSourceFile("abc.smithy", "")
+                .withConfig(SmithyBuildConfig.builder()
+                        .version("1")
+                        .sources(ListUtils.of("foo", "abc.smithy"))
+                        .build())
+                .build();
+        Project project = ProjectTest.load(workspace.getRoot());
+        String root = project.root().toString().replace("\\", "/");
+
+        List<String> patterns = FilePatterns.getSmithyFileWatchPatterns(project);
+
+        assertThat(patterns, containsInAnyOrder(
+                root + "/foo/**/*.{smithy,json}",
+                root + "/abc.smithy"));
+    }
+
+    @Test
+    public void workspaceBuildFilesWatchPatternUsesForwardSlashes() throws IOException {
+        Path workspaceRoot = Files.createTempDirectory("test");
+        workspaceRoot.toFile().deleteOnExit();
+        String expected = (workspaceRoot + "/**/{" + String.join(",", BuildFileType.ALL_FILENAMES) + "}")
+                .replace("\\", "/");
+
+        String pattern = FilePatterns.getWorkspaceBuildFilesWatchPattern(workspaceRoot);
+
+        assertThat(pattern, equalTo(expected));
     }
 
     @Test

@@ -65,7 +65,7 @@ final class ShapeSearch {
 
         if (nameOrId.contains("$")) {
             // Relative member id, so it could be a member of an imported shape
-            String[] split = nameOrId.split("\\$");
+            String[] split = nameOrId.split("\\$", -1);
             String containerName = split[0];
             String memberName = split[1];
             String matchString = "#" + containerName;

@@ -377,6 +377,22 @@ public class HoverHandlerTest {
         assertThat(getHovers(text), contains(""));
     }
 
+    public void commentInFileWithImports() {
+        TextWithPositions text = TextWithPositions.from("""
+                $version: "2.0"
+                namespace com.foo
+                use smithy.api#documentation
+                structure Foo {
+                    /// %doc
+                    bar: String
+                    // %comment
+                    baz: String
+                }
+                """);
+        var hovers = getHovers(text);
+        assertThat(hovers, contains("", ""));
+    }
+
     private static List<String> getHovers(TextWithPositions text) {
         return getHovers(text.text(), text.positions());
     }
