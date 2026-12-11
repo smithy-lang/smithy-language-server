@@ -7,6 +7,7 @@ package software.amazon.smithy.lsp.syntax;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.Consumer;
 import software.amazon.smithy.lsp.document.Document;
@@ -14,6 +15,7 @@ import software.amazon.smithy.lsp.document.DocumentImports;
 import software.amazon.smithy.lsp.document.DocumentNamespace;
 import software.amazon.smithy.lsp.document.DocumentParser;
 import software.amazon.smithy.lsp.document.DocumentVersion;
+import software.amazon.smithy.model.shapes.ShapeType;
 
 /**
  * Provides classes that represent the syntactic structure of a Smithy file, and
@@ -70,6 +72,16 @@ import software.amazon.smithy.lsp.document.DocumentVersion;
  * {@link Statement}, the parser tries to be as lenient as possible here too.
  */
 public final class Syntax {
+    /**
+     * The keywords that start a shape statement, i.e. the shape types other
+     * than member, which smithy-model's IDL loader accepts. Includes {@code set},
+     * which is only valid in IDL 1.0.
+     */
+    public static final List<String> SHAPE_TYPE_KEYWORDS = Arrays.stream(ShapeType.values())
+            .filter(type -> type != ShapeType.MEMBER)
+            .map(ShapeType::toString)
+            .toList();
+
     private Syntax() {
     }
 
@@ -176,6 +188,7 @@ public final class Syntax {
                 case Ident ignored -> Type.Ident;
                 case Str ignored -> Type.Str;
                 case Num ignored -> Type.Num;
+                case Tagged ignored -> Type.Tagged;
                 case Err ignored -> Type.Err;
             };
         }
@@ -211,6 +224,7 @@ public final class Syntax {
             Str,
             Num,
             Ident,
+            Tagged,
             Err
         }
 
@@ -323,6 +337,40 @@ public final class Syntax {
             }
 
             public BigDecimal value() {
+                return value;
+            }
+        }
+
+        /**
+         * An IDL 2.1 tagged string literal, i.e. `#` identifier followed by a
+         * raw string or text block, like `#re "\d+"`.
+         *
+         * <p>This is deliberately not a {@link Str}, because the value it
+         * represents depends on the tag (a `#timestamp` is a number, `#b` and
+         * `#hex` are base64), and its content is never a shape id. Consumers
+         * that don't care about tagged literals can treat it as an opaque leaf.
+         */
+        public static final class Tagged extends Node {
+            final Ident tag;
+            final Str value;
+
+            Tagged(Ident tag, Str value) {
+                this.tag = tag;
+                this.value = value;
+            }
+
+            /**
+             * @return The tag name, excluding the leading `#`.
+             */
+            public Ident tag() {
+                return tag;
+            }
+
+            /**
+             * @return The raw, unprocessed content of the literal. Its span
+             *  includes the quotes.
+             */
+            public Str value() {
                 return value;
             }
         }
@@ -636,13 +684,15 @@ public final class Syntax {
         }
 
         /**
-         * A member definition, i.e. identifier `:` identifier. Only appears
-         * in {@link Block}s.
+         * A member definition, i.e. identifier `:` target, where the target is
+         * an identifier or an inline collection. May start with a member index,
+         * like `1.`. Only appears in {@link Block}s.
          */
         public static final class MemberDef extends MemberStatement {
             final Ident name;
             int colonPos = -1;
-            Ident target;
+            TargetExpr target;
+            Node value;
 
             MemberDef(Block parent, Ident name) {
                 super(parent);
@@ -653,8 +703,20 @@ public final class Syntax {
                 return name;
             }
 
-            public Ident target() {
+            /**
+             * @return The possibly null target, either a shape id or an inline
+             *  collection.
+             */
+            public TargetExpr target() {
                 return target;
+            }
+
+            /**
+             * @return The possibly null default value, i.e. the node after `=`.
+             *  It isn't part of this statement's span.
+             */
+            public Node value() {
+                return value;
             }
 
             /**
@@ -664,10 +726,12 @@ public final class Syntax {
             public boolean inTarget(int pos) {
                 if (colonPos < 0) {
                     return false;
-                } else if (target == null || target.isEmpty()) {
+                } else if (target == null || (target instanceof Ident ident && ident.isEmpty())) {
                     return pos > colonPos;
                 } else {
-                    return target.isIn(pos);
+                    // Nothing can be typed at a closing bracket, so a position just
+                    // after it isn't in the target
+                    return target.isIn(pos) && !target.isCloserAt(pos);
                 }
             }
         }
@@ -687,6 +751,13 @@ public final class Syntax {
 
             public Ident name() {
                 return name;
+            }
+
+            /**
+             * @return The possibly null value, i.e. the node after `=`.
+             */
+            public Node value() {
+                return value;
             }
         }
 
@@ -812,7 +883,7 @@ public final class Syntax {
      * alpha or `_` character, followed by any sequence of Shape ID characters
      * (i.e. `.`, `#`, `$`, `_` digits, alphas).
      */
-    public static final class Ident extends Node.Str {
+    public static final class Ident extends Node.Str implements TargetExpr {
         static final Ident EMPTY = new Ident(-1, -1, -1, "");
 
         Ident(int lineNumber, int start, int end, String value) {
@@ -821,6 +892,80 @@ public final class Syntax {
 
         public boolean isEmpty() {
             return (start - end) == 0;
+        }
+    }
+
+    /**
+     * The target of a {@link Statement.MemberDef}: a shape id, or an IDL 2.1
+     * inline collection like `[Foo]` or `{String: [Foo]}`. Missing pieces of
+     * an incomplete inline collection are {@link Ident#EMPTY}.
+     */
+    public sealed interface TargetExpr permits Ident, InlineList, InlineMap {
+        int start();
+
+        int end();
+
+        boolean isIn(int pos);
+
+        /**
+         * @param pos The character offset in a document
+         * @return Whether {@code pos} is at the closing bracket of an inline
+         *  collection within this target.
+         */
+        default boolean isCloserAt(int pos) {
+            return switch (this) {
+                case Ident ignored -> false;
+                case InlineList list -> list.closerPos == pos || list.element.isCloserAt(pos);
+                case InlineMap map -> map.closerPos == pos || map.key.isCloserAt(pos) || map.value.isCloserAt(pos);
+            };
+        }
+
+        /**
+         * Applies {@code consumer} to every non-empty shape id within this
+         * target, in source order.
+         *
+         * @param consumer Consumer to do something with each shape id.
+         */
+        default void forEachIdent(Consumer<Ident> consumer) {
+            switch (this) {
+                case Ident ident when !ident.isEmpty() -> consumer.accept(ident);
+                case InlineList list -> list.element.forEachIdent(consumer);
+                case InlineMap map -> {
+                    map.key.forEachIdent(consumer);
+                    map.value.forEachIdent(consumer);
+                }
+                default -> {
+                }
+            }
+        }
+    }
+
+    /**
+     * An inline list member target, i.e. `[` target `]`.
+     */
+    public static final class InlineList extends Item implements TargetExpr {
+        TargetExpr element = Ident.EMPTY;
+        int closerPos = -1;
+
+        public TargetExpr element() {
+            return element;
+        }
+    }
+
+    /**
+     * An inline map member target, i.e. `{` target `:` target `}`.
+     */
+    public static final class InlineMap extends Item implements TargetExpr {
+        TargetExpr key = Ident.EMPTY;
+        TargetExpr value = Ident.EMPTY;
+        int closerPos = -1;
+
+        public TargetExpr key() {
+            return key;
+        }
+
+        public TargetExpr value() {
+            return value;
         }
     }
 

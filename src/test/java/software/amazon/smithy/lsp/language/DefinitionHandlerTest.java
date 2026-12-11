@@ -365,6 +365,71 @@ public class DefinitionHandlerTest {
         assertThat(result.locations, empty());
     }
 
+    @Test
+    public void inlineCollectionTargets() {
+        var text = TextWithPositions.from("""
+                $version: "2.1"
+                namespace com.foo
+                structure Foo {}
+                string Bar
+                structure S {
+                    a: [%Foo]
+                    b: {%String: [%Foo]}
+                    c: {Bar: %Foo}
+                    d: [[[F%oo]]]
+                }
+                """);
+        GetLocationsResult result = getLocations(text);
+
+        assertThat(result.locations, hasSize(5));
+        assertIsShapeDef(result, result.locations.get(0), "structure Foo");
+        assertIsShapeDef(result, result.locations.get(1), "string String");
+        assertIsShapeDef(result, result.locations.get(2), "structure Foo");
+        assertIsShapeDef(result, result.locations.get(3), "structure Foo");
+        assertIsShapeDef(result, result.locations.get(4), "structure Foo");
+    }
+
+    @Test
+    public void shapeAfterInlineCollectionAsLastMember() {
+        var text = TextWithPositions.from("""
+                $version: "2.1"
+                namespace com.foo
+                structure S {
+                    a: [String]
+                }
+                structure T {
+                    t: String
+                }
+                structure U {
+                    u: %T
+                }
+                """);
+        GetLocationsResult result = getLocations(text);
+
+        assertThat(result.locations, hasSize(1));
+        assertIsShapeDef(result, result.locations.get(0), "structure T");
+    }
+
+    @Test
+    public void taggedLiteralInIdRefIsNotAReference() {
+        TextWithPositions text = TextWithPositions.from("""
+                $version: "2.1"
+                namespace com.foo
+
+                @trait
+                @idRef
+                string ref
+
+                string Bar
+
+                @ref(#re "B%ar")
+                structure Baz {}
+                """);
+        GetLocationsResult result = getLocations(text);
+
+        assertThat(result.locations, empty());
+    }
+
     private static void assertIsShapeDef(
             GetLocationsResult result,
             Location location,
@@ -388,7 +453,8 @@ public class DefinitionHandlerTest {
             assertThat(shapeType + " " + shapeName, equalTo(expected));
         } else if (statement instanceof Syntax.Statement.MemberDef memberDef) {
             String memberName = memberDef.name().stringValue();
-            String memberTarget = memberDef.target().stringValue();
+            var target = memberDef.target();
+            String memberTarget = smithyFile.document().copySpan(target.start(), target.end());
             assertThat(memberName + ": " + memberTarget, equalTo(expected));
         } else {
             fail("Expected shape or member def, but was " + statement.getClass().getName());

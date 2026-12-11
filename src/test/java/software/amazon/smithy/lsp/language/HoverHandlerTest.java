@@ -6,9 +6,12 @@
 package software.amazon.smithy.lsp.language;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.everyItem;
+import static org.hamcrest.Matchers.not;
 import static software.amazon.smithy.lsp.document.DocumentTest.safeString;
 
 import java.util.ArrayList;
@@ -392,6 +395,32 @@ public class HoverHandlerTest {
                 """);
         var hovers = getHovers(text);
         assertThat(hovers, contains("", ""));
+    }
+
+    @Test
+    public void inlineCollections() {
+        var text = TextWithPositions.from("""
+                $version: "2.1"
+                namespace com.foo
+                structure Foo {}
+                structure S {
+                    items: [%Foo]
+                    byName: {String: [Foo]}
+                }
+                apply S$%items @documentation("a")
+                apply S$%byName @documentation("b")
+                structure T {
+                    s: %S
+                }
+                """);
+        var hovers = getHovers(text);
+
+        assertThat(hovers, contains(
+                containsString("structure Foo"),
+                containsString("items: [Foo]"),
+                containsString("byName: {String: [Foo]}"),
+                allOf(containsString("items: [Foo]"), containsString("byName: {String: [Foo]}"))));
+        assertThat(hovers, everyItem(not(containsString("_Synthetic"))));
     }
 
     private static List<String> getHovers(TextWithPositions text) {

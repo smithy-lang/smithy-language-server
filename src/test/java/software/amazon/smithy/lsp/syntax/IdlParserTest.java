@@ -7,18 +7,23 @@ package software.amazon.smithy.lsp.syntax;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.instanceOf;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static software.amazon.smithy.lsp.document.DocumentTest.safeString;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.smithy.lsp.TextWithPositions;
 import software.amazon.smithy.lsp.document.Document;
 
@@ -835,6 +840,534 @@ public class IdlParserTest {
         assertThat(document.positionAtIndex(traitApplication.end()), equalTo(twp.positions()[1]));
     }
 
+    @Test
+    public void inlineListAsLastMemberDoesNotConsumeFollowingShapes() {
+        String text = """
+                structure S {
+                    items: [Foo]
+                }
+                structure T {
+                    a: String
+                }
+                """;
+        Document document = Document.of(text);
+        Syntax.IdlParseResult parse = Syntax.parseIdl(document);
+
+        assertThat(parse.errors(), hasSize(0));
+        assertThat(getTypes(parse), contains(
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.MemberDef));
+
+        var items = (Syntax.Statement.MemberDef) parse.statements().get(2);
+        assertThat(document.copySpan(items.start, items.end), equalTo("items: [Foo]"));
+        var list = (Syntax.InlineList) items.target();
+        assertThat(document.copySpan(list.start, list.end), equalTo("[Foo]"));
+        var element = (Syntax.Ident) list.element();
+        assertThat(element.stringValue(), equalTo("Foo"));
+        assertThat(document.copySpan(element.start, element.end), equalTo("Foo"));
+
+        var sBlock = (Syntax.Statement.Block) parse.statements().get(1);
+        assertThat(document.copySpan(sBlock.start, sBlock.end), equalTo("""
+                {
+                    items: [Foo]
+                }"""));
+        assertThat(sBlock.lastStatementIndex, equalTo(2));
+    }
+
+    @Test
+    public void parsesNestedInlineMap() {
+        String text = """
+                structure S {
+                    byName: {String: [Foo]} = {}
+                    other: Bar
+                }
+                """;
+        Document document = Document.of(text);
+        Syntax.IdlParseResult parse = Syntax.parseIdl(document);
+
+        assertThat(parse.errors(), hasSize(0));
+        assertThat(getTypes(parse), contains(
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.MemberDef));
+
+        var byName = (Syntax.Statement.MemberDef) parse.statements().get(2);
+        var map = (Syntax.InlineMap) byName.target();
+        assertThat(document.copySpan(map.start, map.end), equalTo("{String: [Foo]}"));
+        assertThat(((Syntax.Ident) map.key()).stringValue(), equalTo("String"));
+        var value = (Syntax.InlineList) map.value();
+        assertThat(document.copySpan(value.start, value.end), equalTo("[Foo]"));
+        assertThat(((Syntax.Ident) value.element()).stringValue(), equalTo("Foo"));
+        assertThat(getIdents(byName.target()), contains("String", "Foo"));
+    }
+
+    @Test
+    public void parsesInlineCollectionsWithWhitespaceAndComments() {
+        String text = """
+                structure S {
+                    c: [
+                        // comment
+                        Foo,
+                    ]
+                    d: { String , : , Foo }
+                    e: {String
+                        :
+                        Bar}
+                }
+                """;
+        Document document = Document.of(text);
+        Syntax.IdlParseResult parse = Syntax.parseIdl(document);
+
+        assertThat(parse.errors(), hasSize(0));
+        assertThat(getTypes(parse), contains(
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.MemberDef));
+
+        var c = (Syntax.Statement.MemberDef) parse.statements().get(2);
+        var foo = (Syntax.Ident) ((Syntax.InlineList) c.target()).element();
+        assertThat(foo.stringValue(), equalTo("Foo"));
+        assertThat(foo.lineNumber(), equalTo(3));
+        assertThat(document.copySpan(c.target().start(), c.target().end()), equalTo("""
+                [
+                        // comment
+                        Foo,
+                    ]"""));
+
+        var d = (Syntax.Statement.MemberDef) parse.statements().get(3);
+        assertThat(getIdents(d.target()), contains("String", "Foo"));
+
+        var e = (Syntax.Statement.MemberDef) parse.statements().get(4);
+        assertThat(getIdents(e.target()), contains("String", "Bar"));
+        var bar = (Syntax.Ident) ((Syntax.InlineMap) e.target()).value();
+        assertThat(bar.lineNumber(), equalTo(8));
+        assertThat(document.copySpan(bar.start, bar.end), equalTo("Bar"));
+    }
+
+    @Test
+    public void parsesInlineCollectionsInAllMemberPositions() {
+        String text = """
+                union U {
+                    a: [smithy.api#String]
+                }
+                list L {
+                    member: [[[[String]]]]
+                }
+                map M {
+                    key: String
+                    value: {String: Foo}
+                }
+                operation Op {
+                    input := {
+                        i: [Foo]
+                    }
+                    output := {
+                        o: {String: Foo}
+                    }
+                }
+                string After
+                """;
+        Document document = Document.of(text);
+        Syntax.IdlParseResult parse = Syntax.parseIdl(document);
+
+        // Nesting depth is validated by smithy-model
+        assertThat(parse.errors(), hasSize(0));
+        assertThat(getTypes(parse), contains(
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.InlineMemberDef,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.InlineMemberDef,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.ShapeDef));
+
+        List<String> targets = parse.statements().stream()
+                .filter(statement -> statement instanceof Syntax.Statement.MemberDef)
+                .map(statement -> ((Syntax.Statement.MemberDef) statement).target())
+                .map(target -> document.copySpan(target.start(), target.end()))
+                .toList();
+        assertThat(targets, contains(
+                "[smithy.api#String]",
+                "[[[[String]]]]",
+                "String",
+                "{String: Foo}",
+                "[Foo]",
+                "{String: Foo}"));
+    }
+
+    @Test
+    public void parsesTaggedLiterals() {
+        String text = """
+                @pattern(#re "^\\d+$")
+                @t(a: #re "\\w", b: #timestamp "2024-01-01T00:00:00Z")
+                structure S {
+                    d: Blob = #hex \"""
+                        89 50 # comment
+                        \"""
+                    e: String = #b ""
+                }
+                enum E {
+                    A = #b "x"
+                }
+                metadata m = [#re "\\d", {k: #timestamp "2024-01-01T00:00:00Z"}]
+                apply S @pattern(#re "a")
+                apply S$d {
+                    @documentation(#b "hi")
+                }
+                string After
+                """;
+        Document document = Document.of(text);
+        Syntax.IdlParseResult parse = Syntax.parseIdl(document);
+
+        assertThat(parse.errors(), hasSize(0));
+        assertThat(getTypes(parse), contains(
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.EnumMemberDef,
+                Syntax.Statement.Type.Metadata,
+                Syntax.Statement.Type.Apply,
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.Apply,
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.ShapeDef));
+
+        List<String> tagged = new ArrayList<>();
+        for (Syntax.Statement statement : parse.statements()) {
+            Syntax.Node value = switch (statement) {
+                case Syntax.Statement.TraitApplication t -> t.value();
+                case Syntax.Statement.EnumMemberDef e -> e.value;
+                case Syntax.Statement.Metadata m -> m.value();
+                default -> null;
+            };
+            if (value != null) {
+                value.consume(node -> {
+                    if (node instanceof Syntax.Node.Tagged t) {
+                        tagged.add(t.tag().stringValue() + " " + document.copySpan(t.start, t.end));
+                    }
+                });
+            }
+        }
+        // The trait value spans from the parentheses, like other trait values
+        assertThat(tagged, contains(
+                "re (#re \"^\\d+$\"",
+                "re #re \"\\w\"",
+                "timestamp #timestamp \"2024-01-01T00:00:00Z\"",
+                "b #b \"x\"",
+                "re #re \"\\d\"",
+                "timestamp #timestamp \"2024-01-01T00:00:00Z\"",
+                "re (#re \"a\"",
+                "b (#b \"hi\""));
+
+        var pattern = (Syntax.Node.Tagged) ((Syntax.Statement.TraitApplication) parse.statements().get(0)).value();
+        assertThat(pattern.value().stringValue(), equalTo("^\\d+$"));
+        assertThat(document.copySpan(pattern.value().start, pattern.value().end), equalTo("\"^\\d+$\""));
+    }
+
+    @Test
+    public void taggedLiteralRawStrings() {
+        String text = """
+                @a(#re "a\\"b")
+                @b(#re "a\\\\")
+                @c(#re\t"x")
+                @d(#re \"""
+                    \\\""" "inner"
+                    \""")
+                @e(#foo "x")
+                string After
+                """;
+        Document document = Document.of(text);
+        Syntax.IdlParseResult parse = Syntax.parseIdl(document);
+
+        assertThat(parse.errors(), hasSize(0));
+        assertThat(getTypes(parse), contains(
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.ShapeDef));
+
+        List<String> values = parse.statements().stream()
+                .filter(statement -> statement instanceof Syntax.Statement.TraitApplication)
+                .map(statement -> (Syntax.Node.Tagged) ((Syntax.Statement.TraitApplication) statement).value())
+                .map(tagged -> tagged.tag().stringValue() + ":" + tagged.value().stringValue())
+                .toList();
+        assertThat(values, contains(
+                "re:a\\\"b",
+                "re:a\\\\",
+                "re:x",
+                "re:\n    \\\"\"\" \"inner\"\n    ",
+                "foo:x"));
+    }
+
+    @Test
+    public void taggedLiteralsAreNotKeys() {
+        String text = """
+                metadata m = {#re "k": 1}
+                """;
+        Syntax.IdlParseResult parse = Syntax.parseIdl(Document.of(text));
+
+        assertThat(parse.errors().stream().map(Syntax.Err::message).toList(), contains("unexpected Tagged"));
+    }
+
+    @Test
+    public void taggedLiteralsAreNotParsedInJson() {
+        Syntax.NodeParseResult parse = Syntax.parseNode(Document.of("{\"a\": #re \"x\"}"));
+        List<Syntax.Node.Type> types = new ArrayList<>();
+        parse.value().consume(node -> types.add(node.type()));
+
+        assertThat(parse.errors(), not(empty()));
+        assertThat(types, not(hasItem(Syntax.Node.Type.Tagged)));
+    }
+
+    @Test
+    public void parsesMemberIndexes() {
+        String text = """
+                structure S {
+                    1. a: String
+                    3. $id
+                    @required
+                    12. b : String = "v",
+                    2147483647. v: [String]
+                    0. zero: String
+                }
+                """;
+        Document document = Document.of(text);
+        Syntax.IdlParseResult parse = Syntax.parseIdl(document);
+
+        // Index values are validated by smithy-model
+        assertThat(parse.errors(), hasSize(0));
+        assertThat(getTypes(parse), contains(
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.ElidedMemberDef,
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.MemberDef));
+
+        List<String> members = parse.statements().stream()
+                .filter(statement -> statement instanceof Syntax.Statement.MemberDef
+                                     || statement instanceof Syntax.Statement.ElidedMemberDef)
+                .map(statement -> document.copySpan(statement.start, statement.end))
+                .toList();
+        assertThat(members, contains(
+                "1. a: String",
+                "3. $id",
+                "12. b : String",
+                "2147483647. v: [String]",
+                "0. zero: String"));
+    }
+
+    @Test
+    public void multiLineInlineMapsCloseAtTheirOwnBrace() {
+        String text = """
+                structure S {
+                    @required m: {
+                        String: Foo
+                    }
+                    @required l: [{
+                        String: Foo
+                    }]
+                    b: String
+                }
+                structure T { m: {
+                    String: Foo
+                } }
+                structure U {}
+                """;
+        Document document = Document.of(text);
+        Syntax.IdlParseResult parse = Syntax.parseIdl(document);
+
+        assertThat(parse.errors(), hasSize(0));
+        assertThat(getTypes(parse), contains(
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.MemberDef,
+                Syntax.Statement.Type.ShapeDef));
+
+        List<String> targets = parse.statements().stream()
+                .filter(statement -> statement instanceof Syntax.Statement.MemberDef)
+                .map(statement -> ((Syntax.Statement.MemberDef) statement).target())
+                .map(target -> document.copySpan(target.start(), target.end()))
+                .toList();
+        assertThat(targets, contains(
+                "{\n        String: Foo\n    }",
+                "[{\n        String: Foo\n    }]",
+                "String",
+                "{\n    String: Foo\n}"));
+    }
+
+    @Test
+    public void invalidTaggedLiteralErrorSpans() {
+        String text = """
+                @a(#re)
+                @b(#)
+                @c(#re
+                "x")
+                @d(#1 "x")
+                metadata m = [#re, "x", "y"]
+                """;
+        Document document = Document.of(text);
+        Syntax.IdlParseResult parse = Syntax.parseIdl(document);
+
+        List<String> errs = new ArrayList<>();
+        List<String> strs = new ArrayList<>();
+        for (Syntax.Statement statement : parse.statements()) {
+            Syntax.Node value = switch (statement) {
+                case Syntax.Statement.TraitApplication t -> t.value();
+                case Syntax.Statement.Metadata m -> m.value();
+                default -> null;
+            };
+            value.consume(node -> {
+                if (node instanceof Syntax.Node.Err err) {
+                    errs.add(document.copySpan(err.start, err.end));
+                } else if (node instanceof Syntax.Node.Str str) {
+                    strs.add(str.stringValue());
+                }
+            });
+        }
+        // Trait values span from the parentheses. A string on the next line can't
+        // be anything else, so it is part of the error, but a string after a
+        // comma is a separate value.
+        assertThat(errs, contains("(#re", "(#", "(#re\n\"x\"", "(#1 \"x\""));
+        assertThat(strs, contains("x", "y"));
+        assertThat(parse.errors().stream().map(e -> document.copySpan(e.start(), e.end())).toList(),
+                contains("#re"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"structure S {\n    1.", "structure S {\n    items: ["})
+    public void unclosedBlockWithInvalidMemberEndsAtEof(String text) {
+        Syntax.IdlParseResult parse = Syntax.parseIdl(Document.of(text));
+
+        var block = (Syntax.Statement.Block) parse.statements().get(1);
+        assertThat(block.end, equalTo(text.length()));
+        assertThat(parse.errors().getLast().message(), equalTo("expected }"));
+    }
+
+    // Valid inline collections parse per the grammar, regardless of how their
+    // closers are indented, or how they are split across lines
+    @ParameterizedTest
+    @MethodSource("multiLineInlineCollectionsProvider")
+    public void multiLineInlineCollectionsIgnoreIndentation(String text, List<String> members, List<String> idents) {
+        Document document = Document.of(text);
+        Syntax.IdlParseResult parse = Syntax.parseIdl(document);
+
+        assertThat(parse.errors(), empty());
+        List<Syntax.Statement.MemberDef> memberDefs = parse.statements().stream()
+                .filter(statement -> statement instanceof Syntax.Statement.MemberDef)
+                .map(statement -> (Syntax.Statement.MemberDef) statement)
+                .toList();
+        assertThat(memberDefs.stream().map(m -> m.name().stringValue()).toList(), equalTo(members));
+        assertThat(getIdents(memberDefs.getFirst().target()), equalTo(idents));
+
+        // Every block ends at its own closing brace, the last one at the end
+        var lastBlock = parse.statements().stream()
+                .filter(statement -> statement instanceof Syntax.Statement.Block block && block.parent() == null)
+                .reduce((a, b) -> b)
+                .orElseThrow();
+        assertThat(lastBlock.end, equalTo(text.stripTrailing().length()));
+    }
+
+    private static Stream<Arguments> multiLineInlineCollectionsProvider() {
+        return Stream.of(
+                Arguments.of("""
+                        structure S {
+                            m: {String: Foo
+                          }
+                            b: String
+                        }
+                        """, List.of("m", "b"), List.of("String", "Foo")),
+                Arguments.of("""
+                        structure S {
+                            m: {String: Foo
+                        } = {}
+                        }
+                        structure T {
+                            b: String
+                        }
+                        """, List.of("m", "b"), List.of("String", "Foo")),
+                Arguments.of("""
+                        structure S {
+                            l: [{String:
+                        Foo
+                        }
+                        ]
+                            b: String
+                        }
+                        """, List.of("l", "b"), List.of("String", "Foo")),
+                Arguments.of("""
+                        structure S {
+                            m: {
+                        String
+                        :
+                        [
+                        Foo
+                        ]
+                        }
+                            b: String
+                        }
+                        """, List.of("m", "b"), List.of("String", "Foo")),
+                Arguments.of("""
+                        structure S {
+                            m: { // key
+                        , String, // colon
+                        :, [ // value
+                        Foo, // element
+                        ], // close
+                        }
+                            b: String
+                        }
+                        """, List.of("m", "b"), List.of("String", "Foo")),
+                Arguments.of("""
+                        structure S {
+                            @required 1. m: {String: [
+                        Foo
+                        ]
+                        }
+                            @documentation("x")
+                            2. b: String
+                        }
+                        """, List.of("m", "b"), List.of("String", "Foo")),
+                Arguments.of("""
+                        operation Op {
+                            input := {
+                                m: {String:
+                            Foo
+                        }
+                            }
+                            output := {
+                                b: String
+                            }
+                        }
+                        """, List.of("m", "b"), List.of("String", "Foo")));
+    }
+
+    private static List<String> getIdents(Syntax.TargetExpr target) {
+        List<String> idents = new ArrayList<>();
+        target.forEachIdent(ident -> idents.add(ident.stringValue()));
+        return idents;
+    }
+
     @ParameterizedTest
     @MethodSource("brokenProvider")
     public void broken(String desc, String text, List<String> expectedErrorMessages, List<Syntax.Statement.Type> expectedTypes) {
@@ -1173,6 +1706,394 @@ public class IdlParserTest {
                             Syntax.Statement.Type.Metadata,
                             Syntax.Statement.Type.ShapeDef,
                             Syntax.Statement.Type.Block)
+            ),
+            new InvalidSyntaxTestCase(
+                    "inline list empty",
+                    """
+                    structure S {
+                        a: []
+                    }""",
+                    List.of("expected member target"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "inline list unclosed at eof",
+                    """
+                    structure S {
+                        a: [""",
+                    List.of("expected member target", "expected ]", "expected }"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "inline list unclosed before next member",
+                    """
+                    structure S {
+                        a: [Fo
+                        b: String
+                    }""",
+                    List.of("expected ]"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.MemberDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "inline list empty and unclosed before next member",
+                    """
+                    structure S {
+                        a: [
+                        b: String
+                    }""",
+                    List.of("expected member target", "expected ]"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.MemberDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "inline list with multiple elements",
+                    """
+                    structure S {
+                        a: [String Integer]
+                        b: [Foo, Bar]
+                    }""",
+                    List.of("expected ]", "expected ]"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.MemberDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "inline map missing colon",
+                    """
+                    structure S {
+                        a: {String}
+                        b: String
+                    }""",
+                    List.of("expected :"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.MemberDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "inline map missing value",
+                    """
+                    structure S {
+                        a: {String:}
+                        b: String
+                    }""",
+                    List.of("expected member target"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.MemberDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "inline map unclosed before end of shape",
+                    """
+                    structure S {
+                        a: {String: Foo
+                    }
+                    string T""",
+                    List.of("expected }"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.ShapeDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "inline map key unclosed before end of shape",
+                    """
+                    structure S {
+                        a: {String
+                    }
+                    string T""",
+                    List.of("expected :"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.ShapeDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "tagged literal without string",
+                    """
+                    @a(#re)
+                    @b(#)
+                    @c(#re.x "a")
+                    string T""",
+                    List.of(),
+                    List.of(
+                            Syntax.Statement.Type.TraitApplication,
+                            Syntax.Statement.Type.TraitApplication,
+                            Syntax.Statement.Type.TraitApplication,
+                            Syntax.Statement.Type.ShapeDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "tagged literal with string on next line",
+                    """
+                    @a(#re
+                    "x")
+                    string T""",
+                    List.of(),
+                    List.of(
+                            Syntax.Statement.Type.TraitApplication,
+                            Syntax.Statement.Type.ShapeDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "tagged literal unclosed at end of line",
+                    """
+                    structure S {
+                        a: String = #re "unclosed
+                        b: String
+                    }""",
+                    List.of(),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.MemberDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "tagged literal unclosed text block",
+                    """
+                    @a(#re \"""
+                    foo
+                    string T""",
+                    List.of(),
+                    List.of(Syntax.Statement.Type.TraitApplication)
+            ),
+            new InvalidSyntaxTestCase(
+                    "invalid member indexes",
+                    """
+                    structure S {
+                        1.a: String
+                        1 b: String
+                        1.5. c: String
+                    }""",
+                    List.of("invalid member index", "invalid member index", "invalid member index"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.MemberDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "inline list element being typed on next line",
+                    """
+                    structure S {
+                        items: [
+                            Fo
+                        b: String
+                    }""",
+                    List.of("expected ]"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.MemberDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "inline map key being typed on next line",
+                    """
+                    structure S {
+                        m: {
+                            Str
+                        b: String
+                    }""",
+                    List.of("expected :"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.MemberDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "inline map value being typed on next line",
+                    """
+                    structure S {
+                        m: {
+                            String:
+                                Fo
+                        b: String
+                    }""",
+                    List.of("expected }"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.MemberDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "inline map opened before existing members",
+                    """
+                    structure S {
+                        m: {
+                        name: String
+                        other: Integer
+                    }""",
+                    List.of("expected member target", "expected :"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.MemberDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "unclosed nested inline list on next line",
+                    """
+                    structure S {
+                        a: [
+                            [Foo
+                        b: String
+                    }""",
+                    List.of("expected ]", "expected ]"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.MemberDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "inline map missing colon closed on next line",
+                    """
+                    structure S {
+                        m: {String
+                        }
+                        b: String
+                    }""",
+                    List.of("expected :"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.MemberDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "inline map unclosed before trait and shape",
+                    """
+                    structure S {
+                        a: {String: Foo
+                    }
+                    @tags(["a"])
+                    structure T {}""",
+                    List.of("expected }"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.TraitApplication,
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block)
+            ),
+            new InvalidSyntaxTestCase(
+                    "inline map unclosed before end of shape at eof",
+                    """
+                    structure S {
+                        a: {String: Foo
+                    }""",
+                    List.of("expected }"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "inline map value missing before end of shape and apply",
+                    """
+                    structure S {
+                        a: {String:
+                    }
+                    apply S @tags([])""",
+                    List.of("expected member target", "expected }"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.Apply,
+                            Syntax.Statement.Type.TraitApplication)
+            ),
+            new InvalidSyntaxTestCase(
+                    "inline map unclosed before end of inline structure",
+                    """
+                    operation Op {
+                        input := {
+                            a: {String: Foo
+                        }
+                    }
+                    string T""",
+                    List.of("expected }"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.InlineMemberDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.ShapeDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "inline map unclosed after valid map with dedented closer",
+                    """
+                    structure S {
+                        a: {String:
+                      Foo
+                    }
+                        b: {String: Bar
+                    }
+                    structure T {}""",
+                    List.of("expected }"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block)
+            ),
+            new InvalidSyntaxTestCase(
+                    "inline map unclosed at eof after valid map with dedented closer",
+                    """
+                    structure S {
+                        a: {String:
+                      Foo
+                    }
+                        b: String
+                        c: {String: Bar
+                    }""",
+                    List.of("expected }"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.MemberDef,
+                            Syntax.Statement.Type.MemberDef)
+            ),
+            new InvalidSyntaxTestCase(
+                    "enum member index",
+                    """
+                    enum E {
+                        1. A
+                    }""",
+                    List.of("unexpected token 1 expected trait or member"),
+                    List.of(
+                            Syntax.Statement.Type.ShapeDef,
+                            Syntax.Statement.Type.Block,
+                            Syntax.Statement.Type.EnumMemberDef)
             )
     );
 

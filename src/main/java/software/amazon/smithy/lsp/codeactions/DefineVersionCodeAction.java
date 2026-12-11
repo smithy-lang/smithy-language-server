@@ -23,6 +23,8 @@ import org.eclipse.lsp4j.WorkspaceEdit;
 import software.amazon.smithy.lsp.protocol.LspAdapter;
 
 public final class DefineVersionCodeAction {
+    // Smithy loads a file without $version as IDL 1.0, so this makes that explicit instead of silently
+    // changing the file's semantics. The update-version diagnostic then offers the migration to 2.
     private static final int DEFAULT_VERSION = 1;
 
     private DefineVersionCodeAction() {

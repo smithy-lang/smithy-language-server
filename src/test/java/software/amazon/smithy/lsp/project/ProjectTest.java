@@ -9,13 +9,19 @@ import static org.hamcrest.CoreMatchers.equalTo;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.allOf;
+import static org.hamcrest.Matchers.arrayWithSize;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.emptyArray;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static software.amazon.smithy.lsp.UtilMatchers.anOptionalOf;
 
+import java.io.IOException;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.nio.file.Files;
@@ -30,6 +36,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.logging.Handler;
 import java.util.logging.Level;
@@ -46,12 +53,14 @@ import software.amazon.smithy.lsp.protocol.LspAdapter;
 import software.amazon.smithy.model.Model;
 import software.amazon.smithy.model.SourceLocation;
 import software.amazon.smithy.model.loader.ModelAssembler;
+import software.amazon.smithy.model.loader.ModelImportException;
 import software.amazon.smithy.model.shapes.Shape;
 import software.amazon.smithy.model.shapes.ShapeId;
 import software.amazon.smithy.model.shapes.StringShape;
 import software.amazon.smithy.model.traits.LengthTrait;
 import software.amazon.smithy.model.traits.PatternTrait;
 import software.amazon.smithy.model.traits.TagsTrait;
+import software.amazon.smithy.model.validation.Severity;
 import software.amazon.smithy.model.validation.ValidatedResult;
 import software.amazon.smithy.model.validation.ValidationEvent;
 import software.amazon.smithy.model.validation.Validator;
@@ -492,6 +501,7 @@ public class ProjectTest {
                 Project.Type.DETACHED,
                 modelResult,
                 rebuildIndex,
+                LoadFailures.NONE,
                 List.of()
         );
 
@@ -506,10 +516,55 @@ public class ProjectTest {
     }
 
     @Test
+    public void removingSharedInlineCollectionFromItsDefiningFileKeepsItForOtherFiles() {
+        String m1 = """
+                $version: "2.1"
+                namespace com.foo
+                structure A {
+                    a: [String]
+                    nested: {String: [String]}
+                }
+                """;
+        String m2 = """
+                $version: "2.1"
+                namespace com.foo
+                structure B {
+                    b: [String]
+                    nested: {String: [String]}
+                }
+                """;
+        // Identical inline collections share a synthetic shape, which is defined in only
+        // one of the files, depending on load order.
+        List<ShapeId> syntheticIds = List.of(
+                ShapeId.from("com.foo#_SyntheticListOf__String"),
+                ShapeId.from("com.foo#_SyntheticMapOf__String_To___SyntheticListOf__String"));
+        for (ShapeId syntheticId : syntheticIds) {
+            TestWorkspace workspace = TestWorkspace.multipleModels(m1, m2);
+            Project project = load(workspace.getRoot());
+            assertThat(errors(project.modelResult()), empty());
+
+            String definingPath = project.modelResult().unwrap().expectShape(syntheticId)
+                    .getSourceLocation().getFilename();
+            String uri = LspAdapter.toUri(definingPath);
+            Document document = project.getProjectFile(uri).document();
+            document.applyEdit(null, """
+                    $version: "2.1"
+                    namespace com.foo
+                    string Other
+                    """);
+            project.updateAndValidateModel(uri);
+
+            assertThat(errors(project.modelResult()), empty());
+            assertThat(project.modelResult().unwrap().getShape(syntheticId).isPresent(), is(true));
+        }
+    }
+
+    @Test
     public void keepsPreviousModelWhenLoadingThrows() {
         Path root = Path.of("foo").toAbsolutePath();
         String path = root.resolve("main.smithy").toString();
-        Project project = projectOf(root, Map.of(path, """
+        AtomicBoolean failing = new AtomicBoolean();
+        Project project = projectFailingToLoad(failing::get, root, Map.of(path, """
                 $version: "2.1"
                 namespace com.foo
                 @unknown
@@ -517,15 +572,13 @@ public class ProjectTest {
                 """));
         String uri = LspAdapter.toUri(path);
 
-        // smithy-model throws on an odd number of hex digits
+        failing.set(true);
         setText(project, uri, """
                 $version: "2.1"
                 namespace com.foo
                 @unknown
                 string A
-                structure B {
-                    data: Blob = #hex "a"
-                }
+                structure B {}
                 """);
         project.updateModelWithoutValidating(uri);
 
@@ -544,15 +597,7 @@ public class ProjectTest {
 
         assertThat(project.modelResult().getValidationEvents(), contains(failure));
 
-        setText(project, uri, """
-                $version: "2.1"
-                namespace com.foo
-                @unknown
-                string A
-                structure B {
-                    data: Blob = #hex "ab"
-                }
-                """);
+        failing.set(false);
         project.updateModelWithoutValidating(uri);
 
         assertThat(project.modelResult().getValidationEvents(), contains(
@@ -565,7 +610,8 @@ public class ProjectTest {
         Path root = Path.of("foo").toAbsolutePath();
         String pathA = root.resolve("a.smithy").toString();
         String pathB = root.resolve("b.smithy").toString();
-        Project project = projectOf(root, Map.of(
+        AtomicBoolean failing = new AtomicBoolean();
+        Project project = projectFailingToLoad(failing::get, root, Map.of(
                 pathA, """
                         $version: "2.1"
                         namespace com.foo
@@ -580,12 +626,11 @@ public class ProjectTest {
         String uriA = LspAdapter.toUri(pathA);
         String uriB = LspAdapter.toUri(pathB);
 
+        failing.set(true);
         setText(project, uriA, """
                 $version: "2.1"
                 namespace com.foo
-                structure A {
-                    data: Blob = #hex "a"
-                }
+                structure A {}
                 """);
         project.updateModelWithoutValidating(uriA);
         setText(project, uriB, """
@@ -597,7 +642,7 @@ public class ProjectTest {
                 """);
         Set<String> changedPaths = project.updateModelWithoutValidating(uriB, () -> false);
 
-        // Loading A still throws, so B's update is lost too, and B gets the error instead of its
+        // Loading still throws, so B's update is lost too, and B gets the error instead of its
         // events from the previous model. A's diagnostics are unchanged.
         assertThat(project.modelResult().getValidationEvents(), containsInAnyOrder(
                 SmithyMatchers.eventWithSourceLocation(equalTo(new SourceLocation(pathA, 1, 1))),
@@ -605,13 +650,7 @@ public class ProjectTest {
         assertThat(hasShape(project, "com.foo#NewB"), is(false));
         assertThat(changedPaths, contains(pathB));
 
-        setText(project, uriA, """
-                $version: "2.1"
-                namespace com.foo
-                structure A {
-                    data: Blob = #hex "ab"
-                }
-                """);
+        failing.set(false);
         changedPaths = project.updateModelWithoutValidating(uriA, () -> false);
 
         // B's lost update is made with A's
@@ -661,14 +700,14 @@ public class ProjectTest {
                 $version: "2.1"
                 namespace com.foo
                 string A
+                string FixedA
                 """);
         project.updateModelWithoutValidating(uriA);
 
-        // Loading B still throws, so B, which caused it, has the error, and so does A, whose fix
-        // isn't loaded
-        assertThat(project.modelResult().getValidationEvents(), containsInAnyOrder(
-                SmithyMatchers.eventWithSourceLocation(equalTo(new SourceLocation(pathA, 1, 1))),
-                SmithyMatchers.eventWithSourceLocation(equalTo(new SourceLocation(pathB, 1, 1)))));
+        // B's literal still fails to decode, so B keeps the error at it, and A's fix is loaded
+        assertThat(project.modelResult().getValidationEvents(), contains(
+                SmithyMatchers.eventWithSourceLocation(equalTo(new SourceLocation(pathB, 4, 18)))));
+        assertThat(hasShape(project, "com.foo#FixedA"), is(true));
     }
 
     @Test
@@ -676,7 +715,8 @@ public class ProjectTest {
         Path root = Files.createTempDirectory("lost-add");
         String pathA = root.resolve("a.smithy").toString();
         String pathC = root.resolve("c.smithy").toString();
-        Project project = projectOf(root, Map.of(pathA, """
+        AtomicBoolean failing = new AtomicBoolean();
+        Project project = projectFailingToLoad(failing::get, root, Map.of(pathA, """
                 $version: "2.1"
                 namespace com.foo
                 string A
@@ -684,12 +724,11 @@ public class ProjectTest {
         Files.writeString(Path.of(pathC), """
                 $version: "2.1"
                 namespace com.foo
-                structure C {
-                    data: Blob = #hex "a"
-                }
+                structure C {}
                 """);
         String uriC = LspAdapter.toUri(pathC);
 
+        failing.set(true);
         project.updateFiles(Set.of(uriC), Set.of());
 
         assertThat(project.modelResult().getValidationEvents(), contains(
@@ -702,13 +741,14 @@ public class ProjectTest {
                 $version: "2.1"
                 namespace com.foo
                 structure C {
-                    data: Blob = #hex "ab"
+                    c: String
                 }
                 """);
+        failing.set(false);
         project.updateModelWithoutValidating(LspAdapter.toUri(pathA));
 
         assertThat(project.modelResult().getValidationEvents(), empty());
-        assertThat(hasShape(project, "com.foo#C"), is(true));
+        assertThat(hasShape(project, "com.foo#C$c"), is(true));
     }
 
     @Test
@@ -846,8 +886,659 @@ public class ProjectTest {
                 SmithyMatchers.eventWithMessage(equalTo("Failed to validate model: boom"))));
     }
 
+    @Test
+    public void modelAssemblyExceptionsBecomeErrorEvents() {
+        String m1 = """
+                $version: "2.1"
+                namespace com.foo
+                structure Foo {
+                    data: Blob
+                }
+                """;
+        TestWorkspace workspace = TestWorkspace.multipleModels(m1);
+        Project project = load(workspace.getRoot());
+        String uri = workspace.getUri("model-0.smithy");
+
+        Document document = project.getProjectFile(uri).document();
+        document.applyEdit(null, """
+                $version: "2.1"
+                namespace com.foo
+                structure Foo {
+                    data: Blob = #hex "a"
+                }
+                """);
+        project.updateAndValidateModel(uri);
+
+        // The previous model is kept
+        assertThat(project.modelResult().getResult().isPresent(), is(true));
+        assertThat(project.modelResult().getResult().get().getShape(ShapeId.from("com.foo#Foo")).isPresent(),
+                is(true));
+        List<ValidationEvent> errors = errors(project.modelResult());
+        assertThat(errors.size(), is(1));
+        assertThat(errors.getFirst().getSourceLocation(),
+                equalTo(new SourceLocation(LspAdapter.toPath(uri), 4, 18)));
+
+        document.applyEdit(null, """
+                $version: "2.1"
+                namespace com.foo
+                structure Foo {
+                    data: Blob = #hex "ab"
+                }
+                """);
+        project.updateAndValidateModel(uri);
+
+        assertThat(errors(project.modelResult()), empty());
+    }
+
+    @Test
+    public void modelAssemblyExceptionsOnLoadBecomeErrorEvents() {
+        String m1 = """
+                $version: "2.1"
+                namespace com.foo
+                @documentation(#b "\\q")
+                string Foo
+                """;
+        TestWorkspace workspace = TestWorkspace.multipleModels(m1);
+        Project project = load(workspace.getRoot());
+
+        List<ValidationEvent> errors = errors(project.modelResult());
+        assertThat(errors.size(), is(1));
+        assertThat(errors.getFirst().getSourceLocation().getLine(), is(3));
+    }
+
+    @Test
+    public void modelAssemblyExceptionsAreKeptUntilTheFileIsReloaded() {
+        String m0 = """
+                $version: "2.1"
+                namespace com.foo
+                structure A {
+                    d: Blob = #hex "00"
+                }
+                """;
+        String m1 = """
+                $version: "2.1"
+                namespace com.foo
+                structure B {
+                    b: String
+                }
+                """;
+        TestWorkspace workspace = TestWorkspace.multipleModels(m0, m1);
+        Project project = load(workspace.getRoot());
+        String uri0 = workspace.getUri("model-0.smithy");
+        String uri1 = workspace.getUri("model-1.smithy");
+        String path0 = LspAdapter.toPath(uri0);
+
+        project.getProjectFile(uri0).document().applyEdit(null, m0.replace("\"00\"", "\"0\""));
+        project.updateAndValidateModel(uri0);
+        assertThat(errors(project.modelResult()).stream().map(e -> e.getSourceLocation().getFilename()).toList(),
+                contains(path0));
+
+        project.getProjectFile(uri1).document().applyEdit(null, m1 + "structure NewShape {}\n");
+        project.updateAndValidateModel(uri1);
+
+        // The other file's change is applied, and the failure is still reported
+        assertThat(project.modelResult().getResult().get().getShape(ShapeId.from("com.foo#NewShape")).isPresent(),
+                is(true));
+        List<ValidationEvent> errors = errors(project.modelResult());
+        assertThat(errors.stream().map(e -> e.getSourceLocation().getFilename()).toList(), contains(path0));
+        assertThat(errors.getFirst().getMessage(), containsString("Odd number of hex digits"));
+
+        project.getProjectFile(uri0).document().applyEdit(null, m0);
+        project.updateAndValidateModel(uri0);
+
+        assertThat(errors(project.modelResult()), empty());
+    }
+
+    @Test
+    public void modelAssemblyExceptionsAreLocatedAtTheInvalidLiteral() {
+        String m0 = """
+                $version: "2.1"
+                namespace com.foo
+                // #hex "a"
+                /// #b "\\q"
+                structure Foo {
+                    valid: Blob = #hex "00"
+                    pattern: String = #re ""\"
+                        abc
+                        ""\"
+                    unresolved: Unknown
+                }
+                """;
+        TestWorkspace workspace = TestWorkspace.multipleModels(m0);
+        Project project = load(workspace.getRoot());
+        String uri = workspace.getUri("model-0.smithy");
+        String path = LspAdapter.toPath(uri);
+        assertThat(errors(project.modelResult()).size(), is(1));
+
+        // #re text blocks must start with a new line. The file's other errors are left out, since
+        // they're from its last successful load, located in its text then.
+        project.getProjectFile(uri).document().applyEdit(null, m0.replace("#re \"\"\"\n", "#re \"\"\"x\n"));
+        project.updateAndValidateModel(uri);
+
+        List<ValidationEvent> errors = errors(project.modelResult());
+        assertThat(errors.stream().map(ValidationEvent::getSourceLocation).toList(),
+                contains(new SourceLocation(path, 7, 23)));
+        assertThat(errors, hasItem(SmithyMatchers.eventWithMessage(containsString("Text block must start"))));
+    }
+
+    @Test
+    public void modelAssemblyExceptionsAreLocatedAtElidedMemberDefaults() {
+        String m0 = """
+                $version: "2.1"
+                namespace com.foo
+                @mixin
+                structure M {
+                    data: Blob
+                }
+                structure A with [M] {
+                    $data = #hex "00"
+                }
+                """;
+        TestWorkspace workspace = TestWorkspace.multipleModels(m0);
+        Project project = load(workspace.getRoot());
+        String uri = workspace.getUri("model-0.smithy");
+        assertThat(errors(project.modelResult()), empty());
+
+        project.getProjectFile(uri).document().applyEdit(null, m0.replace("\"00\"", "\"0\""));
+        project.updateAndValidateModel(uri);
+
+        List<ValidationEvent> errors = errors(project.modelResult());
+        assertThat(errors.stream().map(ValidationEvent::getSourceLocation).toList(),
+                contains(new SourceLocation(LspAdapter.toPath(uri), 8, 13)));
+        assertThat(errors, hasItem(SmithyMatchers.eventWithMessage(containsString("Odd number of hex digits"))));
+    }
+
+    @Test
+    public void modelAssemblyExceptionsBlameReloadedDependents() {
+        String m0 = """
+                $version: "2.1"
+                metadata valid = #hex "00"
+                namespace com.foo
+                @tags(["a"])
+                structure A {}
+                """;
+        String m1 = """
+                $version: "2.1"
+                namespace com.foo
+                apply A @tags(["b"])
+                structure B {
+                    d: Blob = #hex "00"
+                }
+                """;
+        TestWorkspace workspace = TestWorkspace.multipleModels(m0, m1);
+        Project project = load(workspace.getRoot());
+        String uri0 = workspace.getUri("model-0.smithy");
+        String uri1 = workspace.getUri("model-1.smithy");
+        String path1 = LspAdapter.toPath(uri1);
+
+        project.getProjectFile(uri1).document().applyEdit(null, m1.replace("\"00\"", "\"0\""));
+        project.updateAndValidateModel(uri1);
+
+        // Reloading model-0 reloads model-1, which still fails, so it's left out instead
+        project.getProjectFile(uri0).document().applyEdit(null, m0 + "structure NewShape {}\n");
+        project.updateAndValidateModel(uri0);
+
+        // Not model-0's valid literal
+        assertThat(errors(project.modelResult()).stream().map(ValidationEvent::getSourceLocation).toList(),
+                contains(new SourceLocation(path1, 5, 15)));
+        assertThat(project.modelResult(), SmithyMatchers.hasValue(SmithyMatchers.hasShapeWithId("com.foo#NewShape")));
+        assertThat(project.modelResult().getResult().get().getShape(ShapeId.from("com.foo#B")).isPresent(), is(false));
+
+        project.getProjectFile(uri1).document().applyEdit(null, m1);
+        project.updateAndValidateModel(uri1);
+
+        assertThat(errors(project.modelResult()), empty());
+        assertThat(project.modelResult(), SmithyMatchers.hasValue(allOf(
+                SmithyMatchers.hasShapeWithId("com.foo#NewShape"),
+                SmithyMatchers.hasShapeWithId("com.foo#B"))));
+        assertThat(project.modelResult().unwrap().expectShape(ShapeId.from("com.foo#A"))
+                .expectTrait(TagsTrait.class).getTags(), containsInAnyOrder("a", "b"));
+    }
+
+    @Test
+    public void loadingLeavesOutFilesThatFailToLoad() {
+        String m0 = """
+                $version: "2.1"
+                namespace com.foo
+                structure A {
+                    data: Blob = #hex "a"
+                }
+                """;
+        String m1 = """
+                $version: "2.1"
+                namespace com.foo
+                structure B {}
+                """;
+        TestWorkspace workspace = TestWorkspace.multipleModels(m0, m1);
+        Project project = load(workspace.getRoot());
+        String uri0 = workspace.getUri("model-0.smithy");
+
+        assertThat(project.modelResult(), SmithyMatchers.hasValue(SmithyMatchers.hasShapeWithId("com.foo#B")));
+        assertThat(errors(project.modelResult()).stream().map(ValidationEvent::getSourceLocation).toList(),
+                contains(new SourceLocation(LspAdapter.toPath(uri0), 4, 18)));
+
+        project.getProjectFile(uri0).document().applyEdit(null, m0.replace("\"a\"", "\"ab\""));
+        project.updateAndValidateModel(uri0);
+
+        assertThat(errors(project.modelResult()), empty());
+        assertThat(project.modelResult(), SmithyMatchers.hasValue(allOf(
+                SmithyMatchers.hasShapeWithId("com.foo#A"),
+                SmithyMatchers.hasShapeWithId("com.foo#B"))));
+    }
+
+    @Test
+    public void fixingFileLeftOutOfLoadingReloadsItsDependents() {
+        String m0 = """
+                $version: "2.1"
+                namespace com.foo
+                @mixin
+                structure Mix {
+                    m: String
+                }
+                resource R {
+                    identifiers: { id: String }
+                }
+                structure A {
+                    data: Blob = #hex "a"
+                }
+                """;
+        String m1 = """
+                $version: "2.1"
+                namespace com.foo
+                structure B with [Mix] {
+                    b: String
+                }
+                structure C for R {
+                    $id
+                }
+                """;
+        TestWorkspace workspace = TestWorkspace.multipleModels(m0, m1);
+        Project project = load(workspace.getRoot());
+        String uri0 = workspace.getUri("model-0.smithy");
+        String path0 = LspAdapter.toPath(uri0);
+        String path1 = LspAdapter.toPath(workspace.getUri("model-1.smithy"));
+
+        // model-1's shapes depend on model-0's, which are left out
+        assertThat(project.modelResult().getResult().get().getShape(ShapeId.from("com.foo#B")).isPresent(), is(false));
+        assertThat(project.modelResult().getResult().get().getShape(ShapeId.from("com.foo#C")).isPresent(), is(false));
+
+        project.getProjectFile(uri0).document().applyEdit(null, m0.replace("\"a\"", "\"ab\""));
+        Set<String> changedPaths = project.updateAndValidateModel(uri0, () -> false);
+
+        // model-1 is reloaded with it, so its diagnostics changed too
+        assertThat(changedPaths, containsInAnyOrder(path0, path1));
+        assertThat(errors(project.modelResult()), empty());
+        assertThat(project.modelResult(), SmithyMatchers.hasValue(allOf(
+                SmithyMatchers.hasShapeWithId("com.foo#B$m"),
+                SmithyMatchers.hasShapeWithId("com.foo#C$id"))));
+    }
+
+    @Test
+    public void fixingOneOfTheFilesLeftOutOfLoading() {
+        String m0 = """
+                $version: "2.1"
+                namespace com.foo
+                @mixin
+                structure Mix {
+                    m: String
+                }
+                structure A {
+                    data: Blob = #hex "a"
+                }
+                """;
+        String m1 = """
+                $version: "2.1"
+                namespace com.foo
+                structure B {
+                    data: Blob = #hex "b"
+                }
+                """;
+        String m2 = """
+                $version: "2.1"
+                namespace com.foo
+                structure C with [Mix] {}
+                """;
+        TestWorkspace workspace = TestWorkspace.multipleModels(m0, m1, m2);
+        Project project = load(workspace.getRoot());
+        String uri0 = workspace.getUri("model-0.smithy");
+        String uri2 = workspace.getUri("model-2.smithy");
+        String path1 = LspAdapter.toPath(workspace.getUri("model-1.smithy"));
+
+        project.getProjectFile(uri0).document().applyEdit(null, m0.replace("\"a\"", "\"ab\""));
+        project.updateAndValidateModel(uri0);
+
+        // The fixed file and its dependents are loaded, and the file that still fails stays left out
+        assertThat(project.modelResult(), SmithyMatchers.hasValue(allOf(
+                SmithyMatchers.hasShapeWithId("com.foo#A"),
+                SmithyMatchers.hasShapeWithId("com.foo#C$m"))));
+        assertThat(project.modelResult().getResult().get().getShape(ShapeId.from("com.foo#B")).isPresent(), is(false));
+        assertThat(errors(project.modelResult()).stream().map(ValidationEvent::getSourceLocation).toList(),
+                contains(new SourceLocation(path1, 4, 18)));
+
+        project.getProjectFile(uri2).document().applyEdit(null, m2 + "structure NewShape {}\n");
+        project.updateAndValidateModel(uri2);
+
+        assertThat(project.modelResult(), SmithyMatchers.hasValue(SmithyMatchers.hasShapeWithId("com.foo#NewShape")));
+        assertThat(errors(project.modelResult()).stream().map(ValidationEvent::getSourceLocation).toList(),
+                contains(new SourceLocation(path1, 4, 18)));
+    }
+
+    @Test
+    public void changingFileLeftOutOfLoadingThatStillFailsOnlyUpdatesItsErrors() {
+        String m0 = """
+                $version: "2.1"
+                namespace com.foo
+                structure A {
+                    data: Blob = #hex "a"
+                }
+                """;
+        String m1 = """
+                $version: "2.1"
+                namespace com.foo
+                structure B {}
+                """;
+        TestWorkspace workspace = TestWorkspace.multipleModels(m0, m1);
+        Project project = load(workspace.getRoot());
+        String uri0 = workspace.getUri("model-0.smithy");
+        String uri1 = workspace.getUri("model-1.smithy");
+
+        // A change that only reloading every file would load
+        project.getProjectFile(uri1).document().applyEdit(null, m1 + "structure NewShape {}\n");
+
+        String moved = m0.replace("structure A {", "structure A {\n    other: String");
+        project.getProjectFile(uri0).document().applyEdit(null, moved);
+        project.updateAndValidateModel(uri0);
+
+        assertThat(errors(project.modelResult()).stream().map(ValidationEvent::getSourceLocation).toList(),
+                contains(new SourceLocation(LspAdapter.toPath(uri0), 5, 18)));
+        assertThat(project.modelResult().getResult().get().getShape(ShapeId.from("com.foo#NewShape")).isPresent(),
+                is(false));
+
+        project.getProjectFile(uri0).document().applyEdit(null, moved.replace("\"a\"", "\"ab\""));
+        project.updateAndValidateModel(uri0);
+
+        assertThat(errors(project.modelResult()), empty());
+        assertThat(project.modelResult(), SmithyMatchers.hasValue(allOf(
+                SmithyMatchers.hasShapeWithId("com.foo#A$other"),
+                SmithyMatchers.hasShapeWithId("com.foo#NewShape"))));
+    }
+
+    @Test
+    public void modelAssemblyExceptionsBlameEveryInvalidLiteral() {
+        String m0 = """
+                $version: "2.1"
+                namespace com.foo
+                structure Foo {
+                    a: Blob = #hex "a"
+                    b: Blob = #hex "00"
+                    c: Blob = #b "\\q"
+                }
+                """;
+        TestWorkspace workspace = TestWorkspace.multipleModels(m0);
+        Project project = load(workspace.getRoot());
+        String path = LspAdapter.toPath(workspace.getUri("model-0.smithy"));
+
+        List<ValidationEvent> errors = errors(project.modelResult());
+        assertThat(errors.stream().map(ValidationEvent::getSourceLocation).toList(), containsInAnyOrder(
+                new SourceLocation(path, 4, 15),
+                new SourceLocation(path, 6, 15)));
+        assertThat(errors, hasItem(SmithyMatchers.eventWithMessage(containsString("Odd number of hex digits"))));
+        assertThat(errors, hasItem(SmithyMatchers.eventWithMessage(containsString("Invalid escape"))));
+    }
+
+    @Test
+    public void modelAssemblyExceptionsAreLocatedAtRawStringsThatDontEndOnTheirLine() {
+        // smithy-model reads a raw string to its closing quote, even on another line
+        String m0 = """
+                $version: "2.1"
+                namespace com.foo
+                structure Foo {
+                    a: Blob = #hex "0
+                    00"
+                    b: Blob = #hex "00"
+                }
+                """;
+        // Or to the next quote, so the literal that seems to follow it is part of it
+        String m1 = """
+                $version: "2.1"
+                namespace com.foo
+                structure Bar {
+                    a: Blob = #hex "a
+                    @documentation(#hex "zz")
+                    b: String
+                }
+                """;
+        TestWorkspace workspace = TestWorkspace.multipleModels(m0, m1);
+        Project project = load(workspace.getRoot());
+
+        assertThat(errors(project.modelResult()).stream().map(ValidationEvent::getSourceLocation).toList(),
+                containsInAnyOrder(
+                        new SourceLocation(LspAdapter.toPath(workspace.getUri("model-0.smithy")), 4, 15),
+                        new SourceLocation(LspAdapter.toPath(workspace.getUri("model-1.smithy")), 4, 15)));
+    }
+
+    @Test
+    public void modelAssemblyExceptionsAreLocatedAtRawStringsThatDontEndOnTheirLineInNodeValues() {
+        // The parser leaves a value it fails to parse out of its object, array, or trait value
+        String m0 = """
+                $version: "2.1"
+                namespace com.foo
+                metadata obj = {
+                    data: #hex "0
+                    00"
+                }
+                metadata arr = [#hex "0
+                    00"]
+                """;
+        String m1 = """
+                $version: "2.1"
+                namespace com.foo
+                @trait
+                structure foo {
+                    data: Blob
+                }
+                @foo(data: #hex "0
+                    00")
+                string A
+                """;
+        String m2 = """
+                $version: "2.1"
+                namespace com.foo
+                string B
+                """;
+        TestWorkspace workspace = TestWorkspace.multipleModels(m0, m1, m2);
+        Project project = load(workspace.getRoot());
+        String path0 = LspAdapter.toPath(workspace.getUri("model-0.smithy"));
+        String path1 = LspAdapter.toPath(workspace.getUri("model-1.smithy"));
+
+        assertThat(project.modelResult(), SmithyMatchers.hasValue(SmithyMatchers.hasShapeWithId("com.foo#B")));
+        assertThat(errors(project.modelResult()).stream().map(ValidationEvent::getSourceLocation).toList(),
+                containsInAnyOrder(
+                        new SourceLocation(path0, 4, 11),
+                        new SourceLocation(path0, 7, 17),
+                        new SourceLocation(path1, 7, 12)));
+    }
+
+    @Test
+    public void loadingFailsWhenNoFileCanBeBlamed() throws Exception {
+        TestWorkspace workspace = TestWorkspace.multipleModels("""
+                $version: "2.1"
+                namespace com.foo
+                structure A {}
+                """);
+        addDependencyWithMissingModel(workspace);
+
+        ModelImportException e = assertThrows(ModelImportException.class,
+                () -> ProjectLoader.load(workspace.getRoot(), new ServerState()));
+        // Not assembled again, since there's no file to leave out
+        assertThat(e.getSuppressed(), emptyArray());
+    }
+
+    @Test
+    public void loadingFailsWhenItFailsWithoutTheFilesToBlame() throws Exception {
+        TestWorkspace workspace = TestWorkspace.multipleModels("""
+                $version: "2.1"
+                namespace com.foo
+                structure A {
+                    data: Blob = #hex "a"
+                }
+                """);
+        addDependencyWithMissingModel(workspace);
+
+        // Assembling it again without the file to blame fails too, with the first failure suppressed
+        ModelImportException e = assertThrows(ModelImportException.class,
+                () -> ProjectLoader.load(workspace.getRoot(), new ServerState()));
+        assertThat(e.getSuppressed(), arrayWithSize(1));
+    }
+
+    @Test
+    public void removingFileWhenModelAssemblyThrows() {
+        String m0 = """
+                $version: "2.1"
+                namespace com.foo
+                @tags(["a"])
+                structure A {}
+                """;
+        String m1 = """
+                $version: "2.1"
+                namespace com.foo
+                apply A @tags(["b"])
+                structure B {
+                    d: Blob = #hex "00"
+                }
+                """;
+        TestWorkspace workspace = TestWorkspace.multipleModels(m0, m1);
+        Project project = load(workspace.getRoot());
+        String uri0 = workspace.getUri("model-0.smithy");
+        String uri1 = workspace.getUri("model-1.smithy");
+
+        project.getProjectFile(uri1).document().applyEdit(null, m1.replace("\"00\"", "\"0\""));
+        project.updateAndValidateModel(uri1);
+
+        // Removing model-0 reloads model-1, which still fails, so it's left out instead
+        workspace.deleteModel("model-0.smithy");
+        project.updateFiles(Set.of(), Set.of(uri0));
+        assertThat(project.getAllSmithyFilePaths(), not(hasItem(LspAdapter.toPath(uri0))));
+        assertThat(project.modelResult().getResult().get().getShape(ShapeId.from("com.foo#A")).isPresent(), is(false));
+        assertThat(project.modelResult().getResult().get().getShape(ShapeId.from("com.foo#B")).isPresent(), is(false));
+
+        project.getProjectFile(uri1).document().applyEdit(null, m1);
+        project.updateAndValidateModel(uri1);
+
+        assertThat(errors(project.modelResult()), contains(
+                SmithyMatchers.eventWithMessage(containsString("com.foo#A"))));
+        assertThat(project.modelResult().getResult().get().getShape(ShapeId.from("com.foo#A")).isPresent(), is(false));
+        assertThat(project.modelResult(), SmithyMatchers.hasValue(SmithyMatchers.hasShapeWithId("com.foo#B")));
+    }
+
+    @Test
+    public void failingWithoutTheFilesToBlameKeepsThePreviousModel() {
+        Path root = Path.of("foo").toAbsolutePath();
+        String path0 = root.resolve("model-0.smithy").toString();
+        String path1 = root.resolve("model-1.smithy").toString();
+        String m0 = """
+                $version: "2.1"
+                namespace com.foo
+                apply B @tags(["a"])
+                structure A {
+                    d: Blob = #hex "00"
+                }
+                """;
+        String m1 = """
+                $version: "2.1"
+                namespace com.foo
+                @tags(["b"])
+                structure B {}
+                """;
+        AtomicBoolean failing = new AtomicBoolean();
+        Project project = projectFailingToLoad(failing::get, root, Map.of(path0, m0, path1, m1));
+        String uri0 = LspAdapter.toUri(path0);
+        String uri1 = LspAdapter.toUri(path1);
+
+        project.getProjectFile(uri0).document().applyEdit(null, m0.replace("\"00\"", "\"0\""));
+        project.updateAndValidateModel(uri0);
+
+        // Reloading model-1 reloads model-0, which fails, and the model fails without it too
+        failing.set(true);
+        project.getProjectFile(uri1).document().applyEdit(null, m1 + "structure NewShape {}\n");
+        project.updateAndValidateModel(uri1);
+
+        assertThat(project.modelResult(), SmithyMatchers.hasValue(SmithyMatchers.hasShapeWithId("com.foo#A")));
+        assertThat(project.modelResult().getResult().get().getShape(ShapeId.from("com.foo#NewShape")).isPresent(),
+                is(false));
+        assertThat(errors(project.modelResult()).stream().map(ValidationEvent::getSourceLocation).toList(),
+                containsInAnyOrder(new SourceLocation(path0, 5, 15), new SourceLocation(path1, 1, 1)));
+
+        // The lost update is made on the next update, without the file that still fails
+        failing.set(false);
+        project.updateAndValidateModel(uri0);
+
+        assertThat(project.modelResult(), SmithyMatchers.hasValue(SmithyMatchers.hasShapeWithId("com.foo#NewShape")));
+        assertThat(project.modelResult().getResult().get().getShape(ShapeId.from("com.foo#A")).isPresent(), is(false));
+        assertThat(errors(project.modelResult()).stream().map(ValidationEvent::getSourceLocation).toList(),
+                contains(new SourceLocation(path0, 5, 15)));
+    }
+
+    @Test
+    public void fileThatFailsToRejoinTheModelIsLeftOutAgain() {
+        Path root = Path.of("foo").toAbsolutePath();
+        String path0 = root.resolve("model-0.smithy").toString();
+        String path1 = root.resolve("model-1.smithy").toString();
+        String m0 = """
+                $version: "2.1"
+                namespace com.foo
+                apply B @tags(["a"])
+                structure A {
+                    d: Blob = #hex "00"
+                }
+                """;
+        String m1 = """
+                $version: "2.1"
+                namespace com.foo
+                @tags(["b"])
+                structure B {}
+                """;
+        AtomicBoolean failNext = new AtomicBoolean();
+        Project project = projectFailingToLoad(() -> failNext.getAndSet(false), root, Map.of(path0, m0, path1, m1));
+        String uri0 = LspAdapter.toUri(path0);
+        String uri1 = LspAdapter.toUri(path1);
+
+        // Reloading model-1 reloads model-0, which fails, so it's left out
+        setText(project, uri0, m0.replace("\"00\"", "\"0\""));
+        project.updateAndValidateModel(uri0);
+        setText(project, uri1, m1 + "structure B1 {}\n");
+        project.updateAndValidateModel(uri1);
+
+        assertThat(hasShape(project, "com.foo#A"), is(false));
+
+        // model-0's literals decode, but the model fails once it rejoins, with nothing to blame,
+        // like when a literal the parser doesn't find fails, so it's left out again
+        failNext.set(true);
+        setText(project, uri0, m0);
+        project.updateAndValidateModel(uri0);
+
+        assertThat(hasShape(project, "com.foo#A"), is(false));
+        assertThat(errors(project.modelResult()), contains(allOf(
+                SmithyMatchers.eventWithMessage(
+                        startsWith("Failed to load model, so changes to this file aren't loaded: Odd number of hex")),
+                SmithyMatchers.eventWithSourceLocation(equalTo(new SourceLocation(path0, 1, 1))))));
+
+        // model-0 isn't reloaded until it changes, so the other files' updates aren't lost with it
+        setText(project, uri1, m1 + "structure B2 {}\n");
+        project.updateAndValidateModel(uri1);
+
+        assertThat(hasShape(project, "com.foo#B2"), is(true));
+        assertThat(hasShape(project, "com.foo#A"), is(false));
+
+        setText(project, uri0, m0 + "structure A2 {}\n");
+        project.updateAndValidateModel(uri0);
+
+        assertThat(errors(project.modelResult()), empty());
+        assertThat(hasShape(project, "com.foo#A2"), is(true));
+    }
+
     private static Project projectOf(Path root, Map<String, String> files) {
-        return projectWithFailingValidator(new AtomicReference<>(), root, files);
+        return projectOf(Model::assembler, root, files);
     }
 
     // A project whose validation throws failure, when it's set
@@ -856,14 +1547,33 @@ public class ProjectTest {
             Path root,
             Map<String, String> files
     ) {
-        Map<String, SmithyFile> smithyFiles = new HashMap<>();
-        files.forEach((path, text) -> smithyFiles.put(path, SmithyFile.create(path, Document.of(text))));
-        Supplier<ModelAssembler> assemblerFactory = () -> Model.assembler().addValidator(model -> {
+        return projectOf(() -> Model.assembler().addValidator(model -> {
             if (failure.get() != null) {
                 throw failure.get();
             }
             return List.of();
-        });
+        }), root, files);
+    }
+
+    // A project whose model throws when failing returns true, which it's checked for once per
+    // assembly, on invalid tagged literal content in a model that isn't one of the project's
+    // files, like one in a dependency, so no file can be blamed
+    private static Project projectFailingToLoad(BooleanSupplier failing, Path root, Map<String, String> files) {
+        return projectOf(() -> {
+            ModelAssembler assembler = Model.assembler();
+            if (failing.getAsBoolean()) {
+                assembler.addUnparsedModel("dependency.smithy", """
+                        $version: "2.1"
+                        metadata data = #hex "a"
+                        """);
+            }
+            return assembler;
+        }, root, files);
+    }
+
+    private static Project projectOf(Supplier<ModelAssembler> assemblerFactory, Path root, Map<String, String> files) {
+        Map<String, SmithyFile> smithyFiles = new HashMap<>();
+        files.forEach((path, text) -> smithyFiles.put(path, SmithyFile.create(path, Document.of(text))));
         ModelAssembler assembler = assemblerFactory.get();
         files.forEach(assembler::addUnparsedModel);
         ValidatedResult<Model> modelResult = assembler.assemble();
@@ -876,8 +1586,21 @@ public class ProjectTest {
                 Project.Type.DETACHED,
                 modelResult,
                 Project.RebuildIndex.create(modelResult),
+                LoadFailures.NONE,
                 List.of());
     }
+
+    // A dependency whose manifest lists a model it doesn't have, which smithy-model
+    // throws on when assembling the model, with no file to blame
+    public static void addDependencyWithMissingModel(TestWorkspace workspace) throws IOException {
+        workspace.addJar("missing-model.jar", Map.of("META-INF/smithy/manifest", "missing.smithy\n"));
+        Files.writeString(workspace.getRoot().resolve(".smithy-project.json"), """
+                {
+                    "dependencies": [{"name": "missing-model", "path": "./missing-model.jar"}]
+                }
+                """);
+    }
+
 
     private static void setText(Project project, String uri, String text) {
         project.getProjectFile(uri).document().applyEdit(null, text);
@@ -885,6 +1608,12 @@ public class ProjectTest {
 
     private static boolean hasShape(Project project, String id) {
         return project.modelResult().getResult().get().getShape(ShapeId.from(id)).isPresent();
+    }
+
+    private static List<ValidationEvent> errors(ValidatedResult<Model> result) {
+        return result.getValidationEvents().stream()
+                .filter(event -> event.getSeverity() == Severity.ERROR)
+                .toList();
     }
 
     public static Project load(Path root) {
@@ -939,6 +1668,7 @@ public class ProjectTest {
                 Project.Type.DETACHED,
                 loaded.modelResult(),
                 Project.RebuildIndex.create(loaded.modelResult()),
+                LoadFailures.NONE,
                 List.of());
 
         Thread firstRebuild = new Thread(() -> project.updateAndValidateModel(uri));

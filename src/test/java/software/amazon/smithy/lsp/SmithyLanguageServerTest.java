@@ -16,6 +16,7 @@ import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.sameInstance;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static software.amazon.smithy.lsp.LspMatchers.diagnosticWithMessage;
@@ -79,6 +80,7 @@ import software.amazon.smithy.lsp.document.Document;
 import software.amazon.smithy.lsp.ext.SelectorParams;
 import software.amazon.smithy.lsp.project.Project;
 import software.amazon.smithy.lsp.project.ProjectAndFile;
+import software.amazon.smithy.lsp.project.ProjectTest;
 import software.amazon.smithy.lsp.protocol.LspAdapter;
 import software.amazon.smithy.lsp.protocol.RangeBuilder;
 import software.amazon.smithy.model.node.ArrayNode;
@@ -377,6 +379,96 @@ public class SmithyLanguageServerTest {
     }
 
     @Test
+    public void diagnosticsOnInlineCollectionTargets() {
+        String model = safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                structure Foo {
+                    a: [Bar]
+                    b: {String: [Baz]}
+                    c: {Qux: String}
+                    d: [
+                        Quux
+                    ]
+                }
+                """);
+        TestWorkspace workspace = TestWorkspace.singleModel(model);
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        String uri = workspace.getUri("main.smithy");
+
+        List<Diagnostic> diagnostics = SmithyDiagnostics.getFileDiagnostics(
+                server.getState().findProjectAndFile(uri), server.getMinimumSeverity());
+
+        Document document = server.getState().findProjectAndFile(uri).file().document();
+        // Synthetic shapes for identical inline collections are shared, so each
+        // unresolved target is distinct to get one diagnostic per collection.
+        List<Range> targetRanges = diagnostics.stream()
+                .filter(diagnostic -> diagnostic.getMessage().startsWith("Target.UnresolvedShape"))
+                .map(Diagnostic::getRange)
+                .toList();
+        assertThat(targetRanges, containsInAnyOrder(
+                hasText(document, equalTo("Bar")),
+                hasText(document, equalTo("Baz")),
+                hasText(document, equalTo("Qux")),
+                hasText(document, equalTo("Quux"))));
+    }
+
+    @Test
+    public void diagnosticOnNonStringInlineMapKey() {
+        String model = safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                structure Foo {
+                    c: {Integer: String}
+                }
+                """);
+        TestWorkspace workspace = TestWorkspace.singleModel(model);
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        String uri = workspace.getUri("main.smithy");
+
+        List<Diagnostic> diagnostics = SmithyDiagnostics.getFileDiagnostics(
+                server.getState().findProjectAndFile(uri), server.getMinimumSeverity());
+
+        Document document = server.getState().findProjectAndFile(uri).file().document();
+        // This is reported on the synthetic map, rather than its key member
+        Diagnostic diagnostic = diagnostics.stream()
+                .filter(d -> d.getMessage().contains("Map key member targets"))
+                .findFirst()
+                .orElseThrow();
+        assertThat(diagnostic.getRange(), hasText(document, equalTo("Integer")));
+    }
+
+    @Test
+    public void diagnosticOnIdl21SyntaxInIdl20File() {
+        String model = safeString("""
+                $version: "2.0"
+                namespace com.foo
+
+                structure Foo {
+                    a: [String]
+                }
+                """);
+        TestWorkspace workspace = TestWorkspace.singleModel(model);
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        String uri = workspace.getUri("main.smithy");
+
+        List<Diagnostic> diagnostics = SmithyDiagnostics.getFileDiagnostics(
+                server.getState().findProjectAndFile(uri), server.getMinimumSeverity());
+
+        // The server's own parser doesn't gate on the version, so the error comes
+        // from smithy-model, at the start of the inline list.
+        Document document = server.getState().findProjectAndFile(uri).file().document();
+        Diagnostic diagnostic = diagnostics.stream()
+                .filter(d -> d.getMessage().contains("Inline collection syntax requires Smithy IDL version 2.1"))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError(diagnostics.toString()));
+        int listStart = document.copyText().indexOf('[');
+        assertThat(diagnostic.getRange().getStart(), equalTo(document.positionAtIndex(listStart)));
+    }
+
+    @Test
     public void sendsDiagnosticsWhenLoadingTheModelThrows() throws Exception {
         String model = safeString("""
                 $version: "2.1"
@@ -395,7 +487,7 @@ public class SmithyLanguageServerTest {
                 .text(model)
                 .build());
 
-        // smithy-model throws on an odd number of hex digits
+        // smithy-model throws on an odd number of hex digits, which is reported at the literal
         server.didChange(new RequestBuilders.DidChange()
                 .uri(uri)
                 .range(new RangeBuilder().startLine(4).startCharacter(24).endLine(4).endCharacter(24).build())
@@ -403,8 +495,11 @@ public class SmithyLanguageServerTest {
                 .build());
         server.getState().lifecycleTasks().waitForAllTasks();
 
-        assertThat(lastDiagnostics(client, uri), hasItem(diagnosticWithMessage(
-                containsString("Failed to load model, so changes to this file aren't loaded: Odd number of hex"))));
+        Diagnostic error = lastDiagnostics(client, uri).stream()
+                .filter(diagnostic -> diagnostic.getMessage().contains("Odd number of hex digits"))
+                .findFirst()
+                .orElseThrow();
+        assertThat(error.getRange().getStart(), equalTo(new Position(4, 17)));
 
         server.didChange(new RequestBuilders.DidChange()
                 .uri(uri)
@@ -414,25 +509,27 @@ public class SmithyLanguageServerTest {
         server.getState().lifecycleTasks().waitForAllTasks();
 
         assertThat(lastDiagnostics(client, uri),
-                not(hasItem(diagnosticWithMessage(containsString("Failed to load model")))));
+                not(hasItem(diagnosticWithMessage(containsString("Odd number of hex digits")))));
     }
 
     @Test
-    public void diagnosticsOfOtherOpenFilesAreSentWhenTheModelLoadsAgain() throws Exception {
+    public void diagnosticsOfOtherOpenFilesAreSentWhenAFileLeftOutOfTheModelRejoinsIt() throws Exception {
         String modelA = safeString("""
                 $version: "2.1"
                 namespace com.foo
 
+                @mixin
+                structure Mix {}
+
                 structure Foo {
-                    data: Blob = #hex "ab"
+                    data: Blob = #hex "abc"
                 }
                 """);
         String modelB = safeString("""
                 $version: "2.1"
                 namespace com.foo
 
-                @unknown
-                string Bar
+                structure Bar with [Mix] {}
                 """);
         TestWorkspace workspace = TestWorkspace.multipleModels(modelA, modelB);
         StubClient client = new StubClient();
@@ -441,38 +538,27 @@ public class SmithyLanguageServerTest {
         String uriB = workspace.getUri("model-1.smithy");
         server.didOpen(new RequestBuilders.DidOpen().uri(uriA).text(modelA).build());
         server.didOpen(new RequestBuilders.DidOpen().uri(uriB).text(modelB).build());
+        server.getState().lifecycleTasks().waitForAllTasks();
 
-        // Loading A throws on an odd number of hex digits, so B's change is lost with A's
-        server.didChange(new RequestBuilders.DidChange()
-                .uri(uriA)
-                .range(new RangeBuilder().startLine(4).startCharacter(24).endLine(4).endCharacter(24).build())
-                .text("c")
-                .build());
-        server.getState().lifecycleTasks().waitForAllTasks();
-        server.didChange(new RequestBuilders.DidChange()
-                .uri(uriB)
-                .range(new RangeBuilder().startLine(5).startCharacter(0).endLine(5).endCharacter(0).build())
-                .text("string Baz\n")
-                .build());
-        server.getState().lifecycleTasks().waitForAllTasks();
+        // A fails to load, so it's left out of the model, which B's mixin is missing from
+        assertThat(lastDiagnostics(client, uriB), hasItem(diagnosticWithMessage(containsString("com.foo#Mix"))));
         client.clear();
 
         server.didChange(new RequestBuilders.DidChange()
                 .uri(uriA)
-                .range(new RangeBuilder().startLine(4).startCharacter(24).endLine(4).endCharacter(25).build())
+                .range(new RangeBuilder().startLine(7).startCharacter(25).endLine(7).endCharacter(26).build())
                 .text("")
                 .build());
         server.getState().lifecycleTasks().waitForAllTasks();
 
-        // B's change loads with A's, so B's diagnostics are sent again, with its events from the new model
-        List<Diagnostic> diagnosticsB = lastDiagnostics(client, uriB);
-        assertThat(diagnosticsB, hasItem(diagnosticWithMessage(containsString("Model.UnresolvedTrait"))));
-        assertThat(diagnosticsB, not(hasItem(diagnosticWithMessage(containsString("Failed to load model")))));
+        // B is reloaded with A, so B's diagnostics are sent again, with its events from the new model
+        assertThat(lastDiagnostics(client, uriB),
+                not(hasItem(diagnosticWithMessage(containsString("com.foo#Mix")))));
     }
 
     @Test
     public void closingAFileWhoseUnsavedChangesFailToLoadLoadsItFromDisk() throws Exception {
-        String modelA = safeString("""
+        String model = safeString("""
                 $version: "2.1"
                 namespace com.foo
 
@@ -480,42 +566,26 @@ public class SmithyLanguageServerTest {
                     data: Blob = #hex "ab"
                 }
                 """);
-        String modelB = safeString("""
-                $version: "2.1"
-                namespace com.foo
-
-                string Bar
-                """);
-        TestWorkspace workspace = TestWorkspace.multipleModels(modelA, modelB);
-        StubClient client = new StubClient();
-        SmithyLanguageServer server = initFromWorkspace(workspace, client);
-        String uriA = workspace.getUri("model-0.smithy");
-        String uriB = workspace.getUri("model-1.smithy");
-        server.didOpen(new RequestBuilders.DidOpen().uri(uriA).text(modelA).build());
-        server.didOpen(new RequestBuilders.DidOpen().uri(uriB).text(modelB).build());
+        TestWorkspace workspace = TestWorkspace.singleModel(model);
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        String uri = workspace.getUri("main.smithy");
+        server.didOpen(new RequestBuilders.DidOpen().uri(uri).text(model).build());
         server.didChange(new RequestBuilders.DidChange()
-                .uri(uriA)
+                .uri(uri)
                 .range(new RangeBuilder().startLine(4).startCharacter(24).endLine(4).endCharacter(24).build())
                 .text("c")
                 .build());
         server.getState().lifecycleTasks().waitForAllTasks();
-        server.didChange(new RequestBuilders.DidChange()
-                .uri(uriB)
-                .range(new RangeBuilder().startLine(4).startCharacter(0).endLine(4).endCharacter(0).build())
-                .text("string Baz\n")
-                .build());
+
+        // Closing the file discards its unsaved change, so the model loads it as it is on disk,
+        // without the change's error
+        server.didClose(RequestBuilders.didClose().uri(uri).build());
         server.getState().lifecycleTasks().waitForAllTasks();
 
-        // Closing A discards its unsaved change, so the model loads with A as it is on disk, and
-        // B's lost change
-        server.didClose(RequestBuilders.didClose().uri(uriA).build());
-        server.getState().lifecycleTasks().waitForAllTasks();
-
-        Project project = server.getState().findProjectAndFile(uriB).project();
-        assertThat(project.getProjectFile(uriA).document().copyText(), equalTo(modelA));
-        assertThat(project.modelResult(), hasValue(hasShapeWithId("com.foo#Baz")));
-        assertThat(lastDiagnostics(client, uriB),
-                not(hasItem(diagnosticWithMessage(containsString("Failed to load model")))));
+        Project project = server.getState().findProjectAndFile(uri).project();
+        assertThat(project.getProjectFile(uri).document().copyText(), equalTo(model));
+        assertThat(project.modelResult().getValidationEvents(),
+                not(hasItem(eventWithMessage(containsString("Odd number of hex digits")))));
     }
 
     @Test
@@ -545,6 +615,189 @@ public class SmithyLanguageServerTest {
 
         assertThat(server.getState().findProjectAndFile(uri).project().modelResult(),
                 hasValue(not(hasShapeWithId("com.foo#Unsaved"))));
+    }
+
+    @Test
+    public void closingAFileThatFailsToLoadFromDiskRemovesItsUnsavedChangesFromTheModel() throws Exception {
+        String model = safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                structure Foo {
+                    data: Blob = #hex "a"
+                }
+                """);
+        TestWorkspace workspace = TestWorkspace.singleModel(model);
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        String uri = workspace.getUri("main.smithy");
+        server.didOpen(new RequestBuilders.DidOpen().uri(uri).text(model).build());
+        server.didChange(new RequestBuilders.DidChange()
+                .uri(uri)
+                .range(new RangeBuilder().startLine(4).startCharacter(24).endLine(4).endCharacter(24).build())
+                .text("b")
+                .build());
+        server.didChange(new RequestBuilders.DidChange()
+                .uri(uri)
+                .range(new RangeBuilder().startLine(6).startCharacter(0).endLine(6).endCharacter(0).build())
+                .text("string Unsaved\n")
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        assertThat(server.getState().findProjectAndFile(uri).project().modelResult(),
+                hasValue(hasShapeWithId("com.foo#Unsaved")));
+
+        // The file fails to load as it is on disk, so it's left out, rather than the shapes from
+        // its discarded changes standing in for it
+        server.didClose(RequestBuilders.didClose().uri(uri).build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        Project project = server.getState().findProjectAndFile(uri).project();
+        assertThat(project.modelResult(), hasValue(not(hasShapeWithId("com.foo#Unsaved"))));
+        assertThat(project.modelResult().getValidationEvents(),
+                hasItem(eventWithMessage(containsString("Odd number of hex digits"))));
+    }
+
+    @Test
+    public void startsWithOtherFilesWhenAFileFailsToLoad() throws Exception {
+        String invalid = safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                structure A {
+                    data: Blob = #hex "a"
+                }
+                """);
+        String valid = safeString("""
+                $version: "2.1"
+                namespace com.foo
+                structure B {}
+                """);
+        TestWorkspace workspace = TestWorkspace.multipleModels(invalid, valid);
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        String uri = workspace.getUri("model-0.smithy");
+
+        ProjectAndFile projectAndFile = server.getState().findProjectAndFile(uri);
+        assertThat(projectAndFile.project().type(), equalTo(Project.Type.NORMAL));
+        assertThat(projectAndFile.project().modelResult().getResult().get(), hasShapeWithId("com.foo#B"));
+        assertThat(SmithyDiagnostics.getFileDiagnostics(projectAndFile, server.getMinimumSeverity()),
+                hasItem(diagnosticWithMessage(containsString("Odd number of hex digits"))));
+
+        server.didOpen(new RequestBuilders.DidOpen()
+                .uri(uri)
+                .text(invalid)
+                .build());
+        server.didChange(new RequestBuilders.DidChange()
+                .uri(uri)
+                .range(new RangeBuilder().startLine(4).startCharacter(23).endLine(4).endCharacter(23).build())
+                .text("b")
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        assertThat(server.getState().findProjectAndFile(uri).project().modelResult().getResult().get(), allOf(
+                hasShapeWithId("com.foo#A"),
+                hasShapeWithId("com.foo#B")));
+    }
+
+    @Test
+    public void reloadsBuildFileWithOtherFilesWhenAFileFailsToLoad() throws Exception {
+        String model = safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                structure A {
+                    data: Blob = #hex "ab"
+                }
+
+                @mixin
+                structure Mix {
+                    m: String
+                }
+                """);
+        String other = safeString("""
+                $version: "2.1"
+                namespace com.foo
+                structure B {}
+                structure C with [Mix] {}
+                """);
+        TestWorkspace workspace = TestWorkspace.multipleModels(model, other);
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        String uri = workspace.getUri("model-0.smithy");
+        server.didOpen(new RequestBuilders.DidOpen()
+                .uri(uri)
+                .text(model)
+                .build());
+        server.didChange(new RequestBuilders.DidChange()
+                .uri(uri)
+                .range(new RangeBuilder().startLine(4).startCharacter(24).endLine(4).endCharacter(24).build())
+                .text("c")
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(workspace.getUri("smithy-build.json"), FileChangeType.Changed)
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        ProjectAndFile projectAndFile = server.getState().findManaged(uri);
+        assertThat(projectAndFile.project().type(), equalTo(Project.Type.NORMAL));
+        assertThat(projectAndFile.project().modelResult().getResult().get(), hasShapeWithId("com.foo#B"));
+        assertThat(SmithyDiagnostics.getFileDiagnostics(projectAndFile, server.getMinimumSeverity()),
+                hasItem(diagnosticWithMessage(containsString("Odd number of hex digits"))));
+
+        server.didChange(new RequestBuilders.DidChange()
+                .uri(uri)
+                .range(new RangeBuilder().startLine(4).startCharacter(24).endLine(4).endCharacter(25).build())
+                .text("")
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        // Including the shapes left out with the file, like those using its mixin
+        assertThat(server.getState().findManaged(uri).project().modelResult().getResult().get(), allOf(
+                hasShapeWithId("com.foo#A"),
+                hasShapeWithId("com.foo#B"),
+                hasShapeWithId("com.foo#C$m")));
+    }
+
+    @Test
+    public void createsEmptyProjectWhenTheModelFailsWithNoFileToBlame() throws Exception {
+        TestWorkspace workspace = TestWorkspace.singleModel(safeString("""
+                $version: "2"
+                namespace com.foo
+                structure A {}
+                """));
+        ProjectTest.addDependencyWithMissingModel(workspace);
+        StubClient client = new StubClient();
+
+        SmithyLanguageServer server = initFromWorkspace(workspace, client);
+
+        assertThat(server.getState().getAllProjects().stream().map(Project::type).toList(),
+                contains(Project.Type.EMPTY));
+        assertThat(client.logged.stream().map(MessageParams::getMessage).toList(), hasItem(allOf(
+                containsString("Failed to load Smithy projects"),
+                containsString("missing.smithy"))));
+    }
+
+    @Test
+    public void keepsProjectWhenReloadingBuildFileFailsWithNoFileToBlame() throws Exception {
+        TestWorkspace workspace = TestWorkspace.singleModel(safeString("""
+                $version: "2"
+                namespace com.foo
+                structure A {}
+                """));
+        StubClient client = new StubClient();
+        SmithyLanguageServer server = initFromWorkspace(workspace, client);
+        String uri = workspace.getUri("main.smithy");
+        Project project = server.getState().findProjectAndFile(uri).project();
+
+        ProjectTest.addDependencyWithMissingModel(workspace);
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(workspace.getUri("smithy-build.json"), FileChangeType.Changed)
+                .build());
+
+        assertThat(server.getState().findProjectAndFile(uri).project(), sameInstance(project));
+        assertThat(client.logged.stream().map(MessageParams::getMessage).toList(), hasItem(allOf(
+                containsString("Failed to load Smithy projects"),
+                containsString("missing.smithy"))));
     }
 
     // The diagnostics last sent to the client for uri

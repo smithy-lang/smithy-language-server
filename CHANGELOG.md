@@ -1,5 +1,19 @@
 # Smithy Language Server Changelog
 
+## next
+
+### Features
+
+* Added support for Smithy IDL 2.1 syntax, i.e. inline list and map member targets, tagged string literals, and member indexes, to document symbols, definition, hover, completion, references, and rename. Hover renders inline collections using the inline syntax, and the synthetic shapes created for them aren't offered as completions.
+
+### Bug fixes
+
+* Fixed projects failing to load when a file has invalid tagged literal content, like `#hex "a"`, and such content keeping changes to other files from loading. The error is now reported at the literal.
+
+### Other
+
+* Changed the `$version` control statement completion to insert `"2"`, which resolves to the latest IDL 2.x version supported by Smithy.
+
 ## 0.11.0 (2026-12-10)
 
 ### Features

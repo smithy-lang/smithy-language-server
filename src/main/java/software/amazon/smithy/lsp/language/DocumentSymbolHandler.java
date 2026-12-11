@@ -137,7 +137,7 @@ public record DocumentSymbolHandler(Document document, List<Syntax.Statement> st
     private DocumentSymbol memberDefSymbol(Syntax.Statement.MemberDef memberDef) {
         var detail = memberDef.target() == null
                 ? null
-                : memberDef.target().stringValue();
+                : renderTarget(memberDef.target());
 
         return new DocumentSymbol(
                 memberDef.name().stringValue(),
@@ -155,6 +155,15 @@ public record DocumentSymbolHandler(Document document, List<Syntax.Statement> st
         return name.isEmpty() ? document.rangeOf(member) : document.rangeOfValue(name);
     }
 
+    // Renders inline collections normalized to a single line, like `{String: [Foo]}`
+    private static String renderTarget(Syntax.TargetExpr target) {
+        return switch (target) {
+            case Syntax.Ident ident -> ident.stringValue();
+            case Syntax.InlineList list -> "[" + renderTarget(list.element()) + "]";
+            case Syntax.InlineMap map -> "{" + renderTarget(map.key()) + ": " + renderTarget(map.value()) + "}";
+        };
+    }
+
     private DocumentSymbol enumMemberDefSymbol(Syntax.Statement.EnumMemberDef enumMemberDef) {
         return new DocumentSymbol(
                 enumMemberDef.name().stringValue(),
@@ -166,11 +175,14 @@ public record DocumentSymbolHandler(Document document, List<Syntax.Statement> st
 
     private DocumentSymbol elidedMemberDefSymbol(Syntax.Statement.ElidedMemberDef elidedMemberDef) {
         var range = document.rangeOf(elidedMemberDef);
+        var name = elidedMemberDef.name();
+        // The statement may start at a member index, so select from the '$'
+        var selectionRange = name.isEmpty() ? range : document.rangeBetween(name.start() - 1, name.end());
         return new DocumentSymbol(
-                "$" + elidedMemberDef.name().stringValue(),
+                "$" + name.stringValue(),
                 SymbolKind.Field,
                 range,
-                range
+                selectionRange
         );
     }
 

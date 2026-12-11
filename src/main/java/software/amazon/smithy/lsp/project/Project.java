@@ -28,10 +28,12 @@ import software.amazon.smithy.model.loader.ModelAssembler;
 import software.amazon.smithy.model.node.ArrayNode;
 import software.amazon.smithy.model.node.Node;
 import software.amazon.smithy.model.shapes.AbstractShapeBuilder;
+import software.amazon.smithy.model.shapes.MemberShape;
 import software.amazon.smithy.model.shapes.Shape;
 import software.amazon.smithy.model.shapes.ShapeId;
 import software.amazon.smithy.model.shapes.ToShapeId;
 import software.amazon.smithy.model.traits.Trait;
+import software.amazon.smithy.model.traits.synthetic.SyntheticShapeTrait;
 import software.amazon.smithy.model.validation.ValidatedResult;
 import software.amazon.smithy.model.validation.ValidationEvent;
 import software.amazon.smithy.utils.IoUtils;
@@ -58,7 +60,7 @@ public final class Project {
     private volatile RebuildIndex rebuildIndex;
     // The result of the last successful assembly, which modelResult is with loadFailures applied
     private ValidatedResult<Model> assembledResult;
-    private LoadFailures loadFailures = LoadFailures.NONE;
+    private LoadFailures loadFailures;
     // The message of the last failure that was logged
     private String loggedFailure = "";
     private volatile List<ValidationEvent> configEvents;
@@ -70,8 +72,9 @@ public final class Project {
             Map<String, SmithyFile> smithyFiles,
             Supplier<ModelAssembler> assemblerFactory,
             Type type,
-            ValidatedResult<Model> modelResult,
+            ValidatedResult<Model> assembledResult,
             RebuildIndex rebuildIndex,
+            LoadFailures loadFailures,
             List<ValidationEvent> configEvents
     ) {
         this.root = root;
@@ -80,9 +83,10 @@ public final class Project {
         this.smithyFiles = smithyFiles;
         this.assemblerFactory = assemblerFactory;
         this.type = type;
-        this.modelResult = modelResult;
+        this.modelResult = loadFailures.applyTo(assembledResult);
         this.rebuildIndex = rebuildIndex;
-        this.assembledResult = modelResult;
+        this.assembledResult = assembledResult;
+        this.loadFailures = loadFailures;
         this.configEvents = configEvents;
     }
 
@@ -131,6 +135,7 @@ public final class Project {
                 Type.EMPTY,
                 ValidatedResult.empty(),
                 new RebuildIndex(),
+                LoadFailures.NONE,
                 List.of());
     }
 
@@ -251,7 +256,7 @@ public final class Project {
      *  See {@link LoadFailures}.
      */
     public Set<String> updateModelWithoutValidating(String uri, BooleanSupplier isSuperseded) {
-        return updateFiles(Collections.emptySet(), Collections.emptySet(), Collections.singleton(uri), false,
+        return updateFiles(Collections.emptySet(), Collections.emptySet(), Collections.singleton(uri), false, false,
                 isSuperseded);
     }
 
@@ -276,7 +281,27 @@ public final class Project {
      *  See {@link LoadFailures}.
      */
     public Set<String> updateAndValidateModel(String uri, BooleanSupplier isSuperseded) {
-        return updateFiles(Collections.emptySet(), Collections.emptySet(), Collections.singleton(uri), true,
+        return updateFiles(Collections.emptySet(), Collections.emptySet(), Collections.singleton(uri), true, false,
+                isSuperseded);
+    }
+
+    /**
+     * Update this project's model with a file whose unsaved changes were
+     * discarded, like when it's closed without saving, and run validation,
+     * unless a later update of the same file has superseded this one.
+     *
+     * <p>If the file fails to load, it's left out of the model, rather than
+     * the shapes from its discarded changes standing in for it.
+     *
+     * @param uri The URI of the Smithy file to update
+     * @param isSuperseded Checked once no other rebuild is running. If it returns
+     *                     {@code true}, the model isn't updated.
+     * @return The paths of the files, possibly other than {@code uri}'s, whose
+     *  diagnostics changed because a load failure started, changed, or ended.
+     *  See {@link LoadFailures}.
+     */
+    public Set<String> updateAndValidateRevertedFile(String uri, BooleanSupplier isSuperseded) {
+        return updateFiles(Collections.emptySet(), Collections.emptySet(), Collections.singleton(uri), true, true,
                 isSuperseded);
     }
 
@@ -289,7 +314,7 @@ public final class Project {
      * @param removeUris URIs of files to remove
      */
     public void updateFiles(Set<String> addUris, Set<String> removeUris) {
-        updateFiles(addUris, removeUris, Collections.emptySet(), true, () -> false);
+        updateFiles(addUris, removeUris, Collections.emptySet(), true, false, () -> false);
         // Config has to be re-validated because it may be reporting missing files
         validateConfig();
     }
@@ -300,24 +325,34 @@ public final class Project {
      * <p>Added files are assumed to not be managed by the client, and are loaded from disk.
      *
      * <p>If assembling the model throws, but the model loads without validation,
-     * it's kept unvalidated. Otherwise the previous model is kept, and the updates
-     * are made again on the next update. Either way, an error for the failure is
-     * reported; see {@link LoadFailures} for which files get it.
+     * it's kept unvalidated. Otherwise the files with invalid tagged literals, or
+     * if there are none, the files that rejoined the model, are blamed, and the
+     * model is assembled again without them, unless they're the only files that
+     * were updated, and their changes weren't discarded, so the previous model is
+     * kept. If no file can be blamed, or the model still fails without them, the
+     * previous model is kept, and the updates are made again on the next update.
+     * Either way, errors for the failure are reported; see {@link LoadFailures}
+     * for which files get them.
      *
      * @param addUris URIs of files to add
      * @param removeUris URIs of files to remove
      * @param changeUris URIs of files that changed
      * @param validate Whether to run model validation.
+     * @param discardedChanges Whether the changed files' unsaved changes were
+     *                         discarded, so the shapes in the model are from
+     *                         text that's gone, and can't stand in for them.
      * @param isSuperseded Checked once no other rebuild is running. If it returns
      *                     {@code true}, the model isn't updated.
      * @return The paths of the files whose diagnostics changed because a load
-     *  failure started, changed, or ended.
+     *  failure started, changed, or ended, including the files reloaded when a
+     *  file is left out of the model or rejoins it.
      */
     private Set<String> updateFiles(
             Set<String> addUris,
             Set<String> removeUris,
             Set<String> changeUris,
             boolean validate,
+            boolean discardedChanges,
             BooleanSupplier isSuperseded
     ) {
         synchronized (rebuildLock) {
@@ -351,9 +386,47 @@ public final class Project {
             for (String stalePath : previousFailures.stalePaths()) {
                 (smithyFiles.containsKey(stalePath) ? changedPaths : removedPaths).add(stalePath);
             }
+
+            // Each file's text is copied once, so a failure is blamed on the text that was assembled
+            Map<String, String> texts = new HashMap<>();
+            Map<String, List<ValidationEvent>> blamedErrors = new HashMap<>(previousFailures.blamedErrors());
+            blamedErrors.keySet().removeAll(removedPaths);
+            Set<String> leftOutPaths = new HashSet<>(previousFailures.leftOutPaths());
+            leftOutPaths.removeAll(removedPaths);
+
+            // A file left out of the model would fail again, so it's only reloaded once its own literals decode
+            Set<String> rejoinedPaths = new HashSet<>();
+            for (String path : changedPaths) {
+                if (leftOutPaths.contains(path)) {
+                    List<ValidationEvent> errors = LoadFailures.invalidTaggedLiterals(path, textOf(path, texts));
+                    if (errors.isEmpty()) {
+                        rejoinedPaths.add(path);
+                    } else {
+                        blamedErrors.put(path, errors);
+                    }
+                }
+            }
+            leftOutPaths.removeAll(rejoinedPaths);
+            changedPaths.removeAll(leftOutPaths);
+            // The changed files are blamed again if they still fail
+            blamedErrors.keySet().removeAll(changedPaths);
+
             Set<String> updatedPaths = new HashSet<>(changedPaths);
             updatedPaths.addAll(removedPaths);
             updatedPaths.addAll(addedPaths);
+
+            // Shapes in other files that depend on a left out file's shapes, like by mixin, were
+            // left out too, so once it rejoins, every file is reloaded, except those that would
+            // fail again, whose shapes from their last successful load stay
+            if (!rejoinedPaths.isEmpty()) {
+                for (String path : smithyFiles.keySet()) {
+                    if (!LspAdapter.isJarFile(path) && !LspAdapter.isSmithyJarFile(path)
+                            && !removedPaths.contains(path) && !leftOutPaths.contains(path)
+                            && !blamedErrors.containsKey(path)) {
+                        changedPaths.add(path);
+                    }
+                }
+            }
 
             // The updates count as lost until the model is assembled, so if anything below throws,
             // even an Error, which isn't caught, they're made again on the next update
@@ -361,32 +434,57 @@ public final class Project {
 
             LoadFailures failures;
             RuntimeException failure = null;
+            Set<String> reloadedPaths = Set.of();
             try {
-                ModelAssembler assembler = prepareReload(currentModel, removedPaths, changedPaths, addedPaths);
-                ValidatedResult<Model> result = null;
-                if (validate) {
-                    try {
-                        result = assembler.assemble();
-                    } catch (RuntimeException e) {
-                        failure = e;
+                PreparedReload reload = prepareReload(
+                        currentModel, removedPaths, changedPaths, addedPaths, leftOutPaths, texts);
+                Assembly assembly = null;
+                try {
+                    assembly = assemble(reload.assembler(), validate);
+                } catch (RuntimeException e) {
+                    Map<String, List<ValidationEvent>> blamed = LoadFailures.blame(e, reload.texts());
+                    if (blamed.isEmpty() && !rejoinedPaths.isEmpty()) {
+                        // The model loaded before the files that rejoined it did, so they're left out
+                        // again, though none of their literals fails to decode
+                        blamed = LoadFailures.blameRejoined(e, rejoinedPaths);
+                    }
+                    if (blamed.isEmpty()) {
+                        throw e;
+                    }
+                    blamedErrors.putAll(blamed);
+                    if (rejoinedPaths.isEmpty() && !discardedChanges && blamed.keySet().containsAll(updatedPaths)) {
+                        // Only the files to blame were updated, so the shapes from their last successful
+                        // load stand in for them. Added files have none, so they're left out.
+                        leftOutPaths.addAll(addedPaths);
+                    } else {
+                        // The files to blame are left out, so the other updates aren't lost with theirs
+                        leftOutPaths.addAll(blamed.keySet());
+                        reload = prepareReload(
+                                currentModel, removedPaths, changedPaths, addedPaths, leftOutPaths, texts);
+                        try {
+                            assembly = assemble(reload.assembler(), validate);
+                        } catch (RuntimeException retryException) {
+                            retryException.addSuppressed(e);
+                            throw retryException;
+                        }
                     }
                 }
-                if (result == null) {
-                    // Validation is off, or assembling with it threw, maybe in a validator, so the
-                    // model may still load without it, which keeps the updates. A validated update,
-                    // like on save or on a file event, that fails to load assembles twice.
-                    result = assembler.disableValidation().assemble();
+                if (assembly != null) {
+                    RebuildIndex index = this.rebuildIndex.recompute(assembly.result());
+                    this.assembledResult = assembly.result();
+                    this.rebuildIndex = index;
+                    failure = assembly.validationFailure();
+                    reloadedPaths = reload.texts().keySet();
                 }
-                RebuildIndex index = this.rebuildIndex.recompute(result);
-                this.assembledResult = result;
-                this.rebuildIndex = index;
-                failures = failure == null
+                failures = (failure == null
                         ? LoadFailures.NONE
-                        : LoadFailures.validationFailed(failure, updatedPaths, smithyFiles.keySet());
+                        : LoadFailures.validationFailed(failure, updatedPaths, smithyFiles.keySet()))
+                        .withBlame(blamedErrors, leftOutPaths);
             } catch (RuntimeException e) {
-                // The exception has no source location, so the previous model is kept
+                // The previous model is kept, along with the files left out of it
                 failure = e;
-                failures = LoadFailures.loadFailed(e, updatedPaths, smithyFiles.keySet());
+                failures = LoadFailures.loadFailed(e, updatedPaths, smithyFiles.keySet())
+                        .withBlame(blamedErrors, previousFailures.leftOutPaths());
             }
             if (failure != null) {
                 // The model is rebuilt on every change, so a failure that lasts is logged at SEVERE once
@@ -396,17 +494,51 @@ public final class Project {
             }
             this.loadFailures = failures;
             this.modelResult = failures.applyTo(assembledResult);
-            return failures.pathsChangedSince(previousFailures);
+
+            Set<String> changedDiagnosticsPaths = failures.pathsChangedSince(previousFailures);
+            if (!failures.leftOutPaths().equals(previousFailures.leftOutPaths())) {
+                // The shapes of the reloaded files may depend on those of the files left out or rejoined
+                changedDiagnosticsPaths.addAll(reloadedPaths);
+            }
+            return changedDiagnosticsPaths;
         }
     }
 
+    // Assembles the model, with validation if validate. If validating throws, but the model loads
+    // without it, which keeps the updates, the unvalidated result is kept with the exception.
+    private static Assembly assemble(ModelAssembler assembler, boolean validate) {
+        RuntimeException validationFailure = null;
+        if (validate) {
+            try {
+                return new Assembly(assembler.assemble(), null);
+            } catch (RuntimeException e) {
+                validationFailure = e;
+            }
+        }
+        // Validation is off, or assembling with it threw, maybe in a validator, so the model may
+        // still load without it. A validated update, like on save or on a file event, that fails
+        // to load assembles twice.
+        return new Assembly(assembler.disableValidation().assemble(), validationFailure);
+    }
+
+    private record Assembly(ValidatedResult<Model> result, RuntimeException validationFailure) {
+    }
+
+    // An assembler with the files to reload, and the text of each
+    private record PreparedReload(ModelAssembler assembler, Map<String, String> texts) {
+    }
+
     // Prepares an assembler that reloads the changed and added files into the current model,
-    // without the removed files, and updates smithyFiles to match
-    private ModelAssembler prepareReload(
+    // without the removed files, and updates smithyFiles to match. The files left out have their
+    // shapes removed, but aren't reloaded. texts has the text of each file read so far, so a
+    // retry reloads the same text.
+    private PreparedReload prepareReload(
             Model currentModel,
             Set<String> removedPaths,
             Set<String> changedPaths,
-            Set<String> addedPaths
+            Set<String> addedPaths,
+            Set<String> leftOutPaths,
+            Map<String, String> texts
     ) {
         ModelAssembler assembler = assemblerFactory.get();
         Set<String> visited = new HashSet<>();
@@ -432,30 +564,40 @@ public final class Project {
             addRemainingMetadataForReload(builder, visited);
 
             assembler.addModel(builder.build());
-
-            for (String visitedPath : visited) {
-                // Only add back stuff we aren't trying to remove.
-                // Only removed paths will have had their SmithyFile removed.
-                if (!removedPaths.contains(visitedPath)) {
-                    assembler.addUnparsedModel(visitedPath, smithyFiles.get(visitedPath).document().copyText());
-                }
-            }
         } else {
             assembler.addModel(currentModel);
         }
 
         for (String path : addedPaths) {
-            String text = IoUtils.readUtf8File(path);
+            if (!texts.containsKey(path)) {
+                String text = IoUtils.readUtf8File(path);
 
-            // TODO: Inefficient ?
-            Document document = Document.of(text);
-            SmithyFile smithyFile = SmithyFile.create(path, document);
-            this.smithyFiles.put(path, smithyFile);
-
-            assembler.addUnparsedModel(path, text);
+                // TODO: Inefficient ?
+                Document document = Document.of(text);
+                SmithyFile smithyFile = SmithyFile.create(path, document);
+                this.smithyFiles.put(path, smithyFile);
+                texts.put(path, text);
+            }
         }
 
-        return assembler;
+        // Only add back stuff we aren't trying to remove, or leave out.
+        // Only removed paths will have had their SmithyFile removed.
+        Set<String> reloadedPaths = new HashSet<>(visited);
+        reloadedPaths.addAll(addedPaths);
+        reloadedPaths.removeAll(removedPaths);
+        reloadedPaths.removeAll(leftOutPaths);
+        Map<String, String> reloadedTexts = new HashMap<>();
+        for (String path : reloadedPaths) {
+            String text = textOf(path, texts);
+            assembler.addUnparsedModel(path, text);
+            reloadedTexts.put(path, text);
+        }
+
+        return new PreparedReload(assembler, reloadedTexts);
+    }
+
+    private String textOf(String path, Map<String, String> texts) {
+        return texts.computeIfAbsent(path, p -> smithyFiles.get(p).document().copyText());
     }
 
     private static Set<String> toPaths(Set<String> uris) {
@@ -561,6 +703,11 @@ public final class Project {
      *   <dd>Metadata for a specific file has to be removed before reloading that
      *   file, but since array nodes are merged, we also need to keep track of
      *   other files' metadata that may also need to be reloaded.</dd>
+     *   <dt>A file has members that target an inline collection</dt>
+     *   <dd>Identical inline collections in different files share a single
+     *   synthetic shape, defined in only one of them. If that file changes, the
+     *   other files must be reloaded too, so the shape is re-created if the
+     *   changed file no longer has the collection.</dd>
      * </dl>
      */
     record RebuildIndex(
@@ -649,6 +796,19 @@ public final class Project {
                 String shapeSourceFilename = shape.getSourceLocation().getFilename();
                 newIndex.filesToDefinedShapes.computeIfAbsent(shapeSourceFilename, (f) -> new HashSet<>())
                         .add(shape);
+
+                // Identical inline collections in different files share a single synthetic
+                // shape, defined in only one of them. If that file is reloaded without the
+                // collection, the shape would disappear, so the other files must be reloaded
+                // too, to re-create it.
+                if (shape instanceof MemberShape member) {
+                    model.getShape(member.getTarget())
+                            .filter(target -> target.hasTrait(SyntheticShapeTrait.ID)
+                                    && !target.getSourceLocation().getFilename().equals(shapeSourceFilename))
+                            .ifPresent(target -> newIndex.shapeIdsToDependenciesFiles
+                                    .computeIfAbsent(target.getId(), (i) -> new HashSet<>())
+                                    .add(shapeSourceFilename));
+                }
 
                 for (Trait traitApplication : shape.getAllTraits().values()) {
                     // We only care about trait applications in the source files

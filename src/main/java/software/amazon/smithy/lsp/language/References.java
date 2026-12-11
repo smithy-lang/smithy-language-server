@@ -163,7 +163,7 @@ final class References {
 
             case Syntax.Statement.MemberDef memberDef -> {
                 if (memberDef.target() != null) {
-                    addShapeReference(memberDef.target());
+                    memberDef.target().forEachIdent(this::addShapeReference);
                 }
             }
 

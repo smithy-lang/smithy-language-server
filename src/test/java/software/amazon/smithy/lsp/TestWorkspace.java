@@ -6,12 +6,16 @@
 package software.amazon.smithy.lsp;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
 import software.amazon.smithy.build.model.SmithyBuildConfig;
 import software.amazon.smithy.model.node.Node;
 import software.amazon.smithy.model.node.NodeMapper;
@@ -61,6 +65,23 @@ public final class TestWorkspace {
     public void addModel(String relativePath, String model) {
         try {
             Files.writeString(root.resolve(relativePath), model);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * @param relativePath The path where the jar will be added, relative to the root
+     * @param entries The text of each entry of the jar, by name
+     */
+    public void addJar(String relativePath, Map<String, String> entries) {
+        try (OutputStream file = Files.newOutputStream(root.resolve(relativePath));
+                JarOutputStream jar = new JarOutputStream(file)) {
+            for (Map.Entry<String, String> entry : entries.entrySet()) {
+                jar.putNextEntry(new JarEntry(entry.getKey()));
+                jar.write(entry.getValue().getBytes(StandardCharsets.UTF_8));
+                jar.closeEntry();
+            }
         } catch (IOException e) {
             throw new RuntimeException(e);
         }

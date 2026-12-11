@@ -8,8 +8,10 @@ package software.amazon.smithy.lsp.language;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import software.amazon.smithy.lsp.syntax.Syntax;
 import software.amazon.smithy.lsp.util.StreamUtils;
 import software.amazon.smithy.model.Model;
 import software.amazon.smithy.model.node.Node;
@@ -35,20 +37,21 @@ sealed interface CompletionCandidates {
     Constant EMPTY_OBJ = new Constant("{}");
     Constant EMPTY_ARR = new Constant("[]");
     Literals BOOL = new Literals(List.of("true", "false"));
-    Literals KEYWORD = new Literals(List.of(
-            "metadata", "namespace", "use",
-            "blob", "boolean", "string", "byte", "short", "integer", "long", "float", "double",
-            "bigInteger", "bigDecimal", "timestamp", "document", "enum", "intEnum",
-            "list", "map", "structure", "union",
-            "service", "resource", "operation",
-            "apply"));
+    // set isn't offered, since it was removed in IDL 2
+    Literals KEYWORD = new Literals(Stream.of(
+                    Stream.of("metadata", "namespace", "use"),
+                    Syntax.SHAPE_TYPE_KEYWORDS.stream().filter(keyword -> !keyword.equals("set")),
+                    Stream.of("apply"))
+            .flatMap(Function.identity())
+            .toList());
     Literals BUILTIN_CONTROLS = new Literals(Builtins.CONTROL.members().stream()
             .map(member -> "$" + member.getMemberName() + ": " + defaultCandidates(member).value())
             .toList());
     Literals BUILTIN_METADATA = new Literals(Builtins.METADATA.members().stream()
             .map(member -> member.getMemberName() + " = []")
             .toList());
-    Labeled SMITHY_IDL_VERSION = new Labeled(Stream.of("1.0", "2.0")
+    // Bare "2" resolves to the latest 2.x IDL version supported by the Smithy that loads the model.
+    Labeled SMITHY_IDL_VERSION = new Labeled(Stream.of("2", "2.1", "2.0", "1.0")
             .collect(StreamUtils.toWrappedMap()));
     Labeled VALIDATOR_NAMES = new Labeled(Builtins.VALIDATOR_CONFIG_MAPPING.keySet().stream()
             .collect(StreamUtils.toWrappedMap()));

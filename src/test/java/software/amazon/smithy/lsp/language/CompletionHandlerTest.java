@@ -8,6 +8,7 @@ package software.amazon.smithy.lsp.language;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -23,6 +24,8 @@ import org.eclipse.lsp4j.CompletionItem;
 import org.eclipse.lsp4j.CompletionParams;
 import org.eclipse.lsp4j.Position;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.smithy.lsp.LspMatchers;
 import software.amazon.smithy.lsp.RequestBuilders;
 import software.amazon.smithy.lsp.TestWorkspace;
@@ -234,7 +237,7 @@ public class CompletionHandlerTest {
         List<String> comps = getCompLabels(text);
 
         assertThat(comps, containsInAnyOrder(
-                startsWith("$version: \"2.0\""),
+                equalTo("$version: \"2\""),
                 startsWith("$operationInputSuffix: \"Input\""),
                 startsWith("$operationOutputSuffix: \"Output\"")));
     }
@@ -1107,6 +1110,149 @@ public class CompletionHandlerTest {
                 """);
         List<String> comps = getCompLabels(text);
         assertThat(comps, hasItems("myId", "String"));
+    }
+
+    @Test
+    public void completesInlineCollectionTargets() {
+        var text = TextWithPositions.from("""
+                $version: "2.1"
+                namespace com.foo
+                structure Foo {}
+                structure S {
+                    a: [%
+                }
+                structure T {
+                    a: [Fo%]
+                    b: {%}
+                    c: {String: [%]}
+                    d: {String: %}
+                }
+                """);
+        Position[] positions = text.positions();
+        assertThat(getCompLabels(text.text(), positions[1]), contains("Foo"));
+        for (int i : new int[] {0, 2, 3, 4}) {
+            assertThat(getCompLabels(text.text(), positions[i]), hasItems("Foo", "String"));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            """
+            structure S {
+                items: [
+                    Fo%
+                b: String
+            }""",
+            """
+            structure S {
+                m: {
+                    Fo%
+                b: String
+            }""",
+            """
+            structure S {
+                m: {
+                    String:
+                        Fo%
+                b: String
+            }""",
+            """
+            structure S {
+                m: {
+                name: Fo%
+                other: Integer
+            }""",
+            """
+            structure S {
+                m: {String: Fo%
+            }
+            string After"""
+    })
+    public void completesInlineCollectionPiecesTypedOnNextLine(String shape) {
+        var text = TextWithPositions.from("""
+                $version: "2.1"
+                namespace com.foo
+                structure Foo {}
+                """ + shape);
+        List<String> comps = getCompLabels(text);
+
+        assertThat(comps, contains("Foo"));
+    }
+
+    @Test
+    public void doesNotCompleteAfterInlineCollection() {
+        var text = TextWithPositions.from("""
+                $version: "2.1"
+                namespace com.foo
+                structure Foo {}
+                structure S {
+                    a: [Foo]%
+                    b: {String: [Foo]%}
+                    c: {String: Foo}%
+                }
+                """);
+        List<String> comps = getCompLabels(text);
+
+        assertThat(comps, empty());
+    }
+
+    @Test
+    public void completesUnclosedInlineListBeforeNextMember() {
+        var text = TextWithPositions.from("""
+                $version: "2.1"
+                namespace com.foo
+                structure Foo {}
+                structure S {
+                    a: [ %
+                    b: String
+                }
+                """);
+        List<String> comps = getCompLabels(text);
+
+        assertThat(comps, hasItems("Foo", "String"));
+    }
+
+    @Test
+    public void doesNotCompleteSyntheticShapes() {
+        var text = TextWithPositions.from("""
+                $version: "2.1"
+                namespace com.foo
+                structure S {
+                    a: [String]
+                    b: {String: Integer}
+                }
+                structure T {
+                    c: %
+                }
+                structure U {
+                    d: _%
+                }
+                apply com.foo#%
+                """);
+        List<String> memberTargetComps = getCompLabels(text.text(), text.positions()[0]);
+        List<String> prefixedComps = getCompLabels(text.text(), text.positions()[1]);
+        List<String> applyComps = getCompLabels(text.text(), text.positions()[2]);
+
+        assertThat(memberTargetComps, hasItems("String", "S"));
+        assertThat(memberTargetComps, not(hasItem(containsString("_Synthetic"))));
+        assertThat(prefixedComps, empty());
+        assertThat(applyComps, hasItems("com.foo#S", "com.foo#S$a"));
+        assertThat(applyComps, not(hasItem(containsString("_Synthetic"))));
+    }
+
+    @Test
+    public void completesMemberTargetAfterTaggedLiteral() {
+        var text = TextWithPositions.from("""
+                $version: "2.1"
+                namespace com.foo
+                structure S {
+                    @pattern(#re "^\\d+$")
+                    a: Str%
+                }
+                """);
+        List<String> comps = getCompLabels(text);
+
+        assertThat(comps, hasItem("String"));
     }
 
     private static List<String> getCompLabels(TextWithPositions textWithPositions) {

@@ -30,6 +30,7 @@ import software.amazon.smithy.model.traits.MixinTrait;
 import software.amazon.smithy.model.traits.PrivateTrait;
 import software.amazon.smithy.model.traits.RequiredTrait;
 import software.amazon.smithy.model.traits.TraitDefinition;
+import software.amazon.smithy.model.traits.synthetic.SyntheticShapeTrait;
 
 /**
  * Maps {@link CompletionCandidates.Shapes} to {@link CompletionItem}s.
@@ -63,6 +64,7 @@ record ShapeCompleter(IdlPosition idlPosition, Model model, CompleterContext con
         Matcher matcher = new Matcher(context.matchToken(), toLabel, idlPosition.view().parseResult().namespace());
         Mapper mapper = new Mapper(context.insertRange(), toLabel, addItems, modifyItems);
         return streamCandidates(candidates)
+                .filter(shape -> !isSynthetic(shape))
                 .filter(matcher::test)
                 .mapMulti(mapper::accept)
                 .toList();
@@ -83,6 +85,15 @@ record ShapeCompleter(IdlPosition idlPosition, Model model, CompleterContext con
                                      && !shape.hasTrait(MixinTrait.ID));
             case USE_TARGET -> model.shapes().filter(this::shouldImport);
         };
+    }
+
+    // Synthetic shapes, like those created for inline collections, can't be
+    // referenced by name.
+    private boolean isSynthetic(Shape shape) {
+        Shape container = shape instanceof MemberShape member
+                ? model.getShape(member.getContainer()).orElse(shape)
+                : shape;
+        return container.hasTrait(SyntheticShapeTrait.ID);
     }
 
     private boolean shouldImport(Shape shape) {

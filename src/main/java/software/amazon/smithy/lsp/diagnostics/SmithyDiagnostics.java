@@ -243,8 +243,10 @@ public final class SmithyDiagnostics {
                 if (statement instanceof Syntax.Statement.MemberDef def
                     && event.containsId("Target")
                     && def.target() != null) {
-                    Range targetRange = LspAdapter.identRange(def.target(), parser.getDocument());
-                    return Objects.requireNonNullElse(targetRange, defaultRange);
+                    Range targetRange = targetRange(def.target(), eventStartIndex, event);
+                    if (targetRange != null) {
+                        return targetRange;
+                    }
                 } else if (statement instanceof Syntax.Statement.TraitApplication app) {
                     Range traitIdRange = LspAdapter.identRange(app.id(), parser.getDocument());
                     if (traitIdRange != null) {
@@ -255,6 +257,44 @@ public final class SmithyDiagnostics {
             }
 
             return Objects.requireNonNullElse(parser.findContiguousRange(event.getSourceLocation()), defaultRange);
+        }
+
+        private Range targetRange(Syntax.TargetExpr target, int eventStartIndex, ValidationEvent event) {
+            Syntax.TargetExpr eventTarget = Objects.requireNonNullElse(
+                    findSyntheticMemberTarget(target, eventStartIndex, event), target);
+            return switch (eventTarget) {
+                case Syntax.Ident ident when ident.isEmpty() -> null;
+                case Syntax.Ident ident -> LspAdapter.identRange(ident, parser.getDocument());
+                default -> parser.getDocument().rangeBetween(eventTarget.start(), eventTarget.end());
+            };
+        }
+
+        // Members of the synthetic shapes created for inline collections are located
+        // at the collection's opening '[' or '{', so find the corresponding piece.
+        private static Syntax.TargetExpr findSyntheticMemberTarget(
+                Syntax.TargetExpr target,
+                int eventStartIndex,
+                ValidationEvent event
+        ) {
+            return switch (target) {
+                case Syntax.InlineList list when list.start() == eventStartIndex -> list.element();
+                case Syntax.InlineList list -> findSyntheticMemberTarget(list.element(), eventStartIndex, event);
+                case Syntax.InlineMap map when map.start() == eventStartIndex ->
+                        isMapKey(event) ? map.key() : map.value();
+                case Syntax.InlineMap map -> {
+                    var inKey = findSyntheticMemberTarget(map.key(), eventStartIndex, event);
+                    yield inKey != null ? inKey : findSyntheticMemberTarget(map.value(), eventStartIndex, event);
+                }
+                case Syntax.Ident ignored -> null;
+            };
+        }
+
+        // Target events are on the `key` or `value` member, except a non-string
+        // key, which is reported on the map itself.
+        private static boolean isMapKey(ValidationEvent event) {
+            return event.getShapeId()
+                    .map(id -> id.getMember().orElse("key").equals("key"))
+                    .orElse(false);
         }
     }
 }

@@ -562,7 +562,7 @@ public class SmithyLanguageServer implements
             Project project = reverted.project();
             BooleanSupplier isSuperseded = state.lifecycleTasks().startRebuild(uri);
             state.lifecycleTasks().putTask(uri, rebuildProject(reverted,
-                    () -> project.updateAndValidateModel(uri, isSuperseded)));
+                    () -> project.updateAndValidateRevertedFile(uri, isSuperseded)));
         }
     }
 

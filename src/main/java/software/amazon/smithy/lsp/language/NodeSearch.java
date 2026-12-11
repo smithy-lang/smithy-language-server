@@ -178,6 +178,9 @@ final class NodeSearch {
                 case NodeCursor.Arr arr
                         when shape instanceof ListShape list -> searchArr(cursor, arr, list);
 
+                // Tagged literals are opaque, so are never shape ids, even in an idRef
+                case NodeCursor.Terminal(Syntax.Node.Tagged ignored) -> Result.NONE;
+
                 case NodeCursor.Terminal ignored -> new Result.TerminalShape(shape, targetOf, model);
 
                 default -> Result.NONE;

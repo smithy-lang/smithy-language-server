@@ -296,6 +296,26 @@ public class ReferencesHandlerTest {
         }
     }
 
+    @Test
+    public void inlineCollectionTargets() {
+        var twp = TextWithPositions.from("""
+                $version: "2.1"
+                namespace com.foo
+                
+                string %Foo
+                
+                structure Bar {
+                    a: %Foo
+                    b: [%Foo]
+                    c: {%Foo: [%Foo]}
+                    d: [[%Foo]]
+                }
+                """);
+        var result = getLocations(twp);
+
+        assertHasAllLocations(result, twp.positions());
+    }
+
     private static void assertHasAllLocations(GetLocationsResult result, Position... positions) {
         String uri = result.workspace.getUri("main.smithy");
         List<Matcher<? super Location>> matchers = new ArrayList<>();

@@ -10,6 +10,7 @@ import java.net.URLClassLoader;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -20,6 +21,7 @@ import software.amazon.smithy.lsp.protocol.LspAdapter;
 import software.amazon.smithy.model.Model;
 import software.amazon.smithy.model.loader.ModelAssembler;
 import software.amazon.smithy.model.validation.ValidatedResult;
+import software.amazon.smithy.model.validation.ValidationEvent;
 import software.amazon.smithy.utils.IoUtils;
 import software.amazon.smithy.utils.TriConsumer;
 
@@ -63,6 +65,7 @@ public final class ProjectLoader {
                 Project.Type.DETACHED,
                 result.modelResult(),
                 result.rebuildIndex(),
+                result.loadFailures(),
                 List.of()
         );
     }
@@ -94,6 +97,7 @@ public final class ProjectLoader {
                 Project.Type.UNRESOLVED,
                 result.modelResult(),
                 result.rebuildIndex(),
+                result.loadFailures(),
                 List.of()
         );
     }
@@ -104,6 +108,10 @@ public final class ProjectLoader {
      *
      * <p>This will return a failed result if loading the project config, resolving
      * the dependencies, or creating the model assembler fail.
+     *
+     * <p>If assembling the model throws, the files to blame are left out of the
+     * model. This throws if no file can be blamed, or if assembling the model
+     * still throws without them. See {@link LoadFailures}.
      *
      * <p>The build configuration files are the single source of truth for what will
      * be loaded. Previous behavior in the language server was to walk all subdirs of
@@ -132,6 +140,7 @@ public final class ProjectLoader {
                 Project.Type.NORMAL,
                 result.modelResult(),
                 result.rebuildIndex(),
+                result.loadFailures(),
                 configResult.events()
         );
     }
@@ -140,7 +149,8 @@ public final class ProjectLoader {
             Supplier<ModelAssembler> assemblerFactory,
             ValidatedResult<Model> modelResult,
             Map<String, SmithyFile> smithyFiles,
-            Project.RebuildIndex rebuildIndex
+            Project.RebuildIndex rebuildIndex,
+            LoadFailures loadFailures
     ) {
     }
 
@@ -150,9 +160,36 @@ public final class ProjectLoader {
         Supplier<ModelAssembler> assemblerFactory = createModelAssemblerFactory(config.resolvedDependencies());
 
         Map<String, SmithyFile> smithyFiles = new HashMap<>(config.modelPaths().size());
+        Map<String, String> texts = new LinkedHashMap<>(config.modelPaths().size());
+        for (Path path : config.modelPaths()) {
+            findOrReadDocument(managedFiles, path.toString(), (filePath, text, document) -> {
+                smithyFiles.put(filePath, SmithyFile.create(filePath, document));
+                texts.put(filePath, text.toString());
+            });
+        }
 
-        ModelAssembler assembler = assemblerFactory.get();
-        ValidatedResult<Model> modelResult = loadModel(managedFiles, config.modelPaths(), assembler, smithyFiles);
+        ValidatedResult<Model> modelResult;
+        LoadFailures loadFailures = LoadFailures.NONE;
+        try {
+            modelResult = assemble(assemblerFactory, texts);
+        } catch (RuntimeException e) {
+            // The files to blame are left out until they no longer fail, so the other files'
+            // shapes are still available. A failure that no file can be blamed for, even once
+            // they're left out, fails the load.
+            Map<String, List<ValidationEvent>> blamedErrors = LoadFailures.blame(e, texts);
+            if (blamedErrors.isEmpty()) {
+                throw e;
+            }
+            loadFailures = LoadFailures.NONE.withBlame(blamedErrors, blamedErrors.keySet());
+            Map<String, String> loadableTexts = new LinkedHashMap<>(texts);
+            loadableTexts.keySet().removeAll(blamedErrors.keySet());
+            try {
+                modelResult = assemble(assemblerFactory, loadableTexts);
+            } catch (RuntimeException retryException) {
+                retryException.addSuppressed(e);
+                throw retryException;
+            }
+        }
 
         Project.RebuildIndex rebuildIndex = Project.RebuildIndex.create(modelResult);
         addDependencySmithyFiles(managedFiles, rebuildIndex.filesToDefinedShapes().keySet(), smithyFiles);
@@ -161,26 +198,17 @@ public final class ProjectLoader {
                 assemblerFactory,
                 modelResult,
                 smithyFiles,
-                rebuildIndex
+                rebuildIndex,
+                loadFailures
         );
     }
 
-    private static ValidatedResult<Model> loadModel(
-            ManagedFiles managedFiles,
-            List<Path> allSmithyFilePaths,
-            ModelAssembler assembler,
-            Map<String, SmithyFile> smithyFiles
+    private static ValidatedResult<Model> assemble(
+            Supplier<ModelAssembler> assemblerFactory,
+            Map<String, String> texts
     ) {
-        TriConsumer<String, CharSequence, Document> consumer = (filePath, text, document) -> {
-            assembler.addUnparsedModel(filePath, text.toString());
-            smithyFiles.put(filePath, SmithyFile.create(filePath, document));
-        };
-
-        for (Path path : allSmithyFilePaths) {
-            String pathString = path.toString();
-            findOrReadDocument(managedFiles, pathString, consumer);
-        }
-
+        ModelAssembler assembler = assemblerFactory.get();
+        texts.forEach(assembler::addUnparsedModel);
         return assembler.assemble();
     }
 

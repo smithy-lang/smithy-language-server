@@ -24,12 +24,16 @@ import software.amazon.smithy.lsp.syntax.StatementView;
 import software.amazon.smithy.lsp.syntax.Syntax;
 import software.amazon.smithy.model.Model;
 import software.amazon.smithy.model.node.Node;
+import software.amazon.smithy.model.shapes.ListShape;
+import software.amazon.smithy.model.shapes.MapShape;
 import software.amazon.smithy.model.shapes.MemberShape;
 import software.amazon.smithy.model.shapes.Shape;
+import software.amazon.smithy.model.shapes.ShapeId;
 import software.amazon.smithy.model.shapes.SmithyIdlModelSerializer;
 import software.amazon.smithy.model.shapes.StructureShape;
 import software.amazon.smithy.model.traits.DocumentationTrait;
 import software.amazon.smithy.model.traits.ExternalDocumentationTrait;
+import software.amazon.smithy.model.traits.synthetic.SyntheticShapeTrait;
 import software.amazon.smithy.model.validation.ValidatedResult;
 
 /**
@@ -154,7 +158,7 @@ public final class HoverHandler {
 
     private Hover withShape(Shape shape, Model model) {
         String serializedShape = switch (shape) {
-            case MemberShape memberShape -> serializeMember(memberShape);
+            case MemberShape memberShape -> serializeMember(model, memberShape);
             default -> serializeShape(model, shape);
         };
 
@@ -234,7 +238,7 @@ public final class HoverHandler {
         return new Hover(new MarkupContent("markdown", text));
     }
 
-    private static String serializeMember(MemberShape memberShape) {
+    private static String serializeMember(Model model, MemberShape memberShape) {
         StringBuilder contents = new StringBuilder();
         contents.append("namespace")
                 .append(" ")
@@ -261,9 +265,23 @@ public final class HoverHandler {
 
         contents.append(memberShape.getMemberName())
                 .append(": ")
-                .append(memberShape.getTarget().getName())
+                .append(renderTarget(model, memberShape.getTarget()))
                 .append(System.lineSeparator());
         return contents.toString();
+    }
+
+    // Synthetic shapes are created for inline collections, and should be rendered
+    // using the inline syntax, the same as SmithyIdlModelSerializer does.
+    private static String renderTarget(Model model, ShapeId target) {
+        Shape synthetic = model.getShape(target)
+                .filter(shape -> shape.hasTrait(SyntheticShapeTrait.ID))
+                .orElse(null);
+        return switch (synthetic) {
+            case ListShape list -> "[" + renderTarget(model, list.getMember().getTarget()) + "]";
+            case MapShape map -> "{" + renderTarget(model, map.getKey().getTarget())
+                                 + ": " + renderTarget(model, map.getValue().getTarget()) + "}";
+            case null, default -> target.getName();
+        };
     }
 
     private static void addMemberDocs(StringBuilder builder, String docs) {
@@ -303,7 +321,7 @@ public final class HoverHandler {
         }
 
         String serializedShape = serialized.get(path)
-                .substring(15) // remove '$version: "2.0"'
+                .replaceFirst("^\\$version: \"[^\"]*\"", "")
                 .trim()
                 .replaceAll(Matcher.quoteReplacement(
                         // Replace newline literals with actual newlines

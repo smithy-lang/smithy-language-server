@@ -361,13 +361,64 @@ public class DocumentSymbolTest {
         assertThat(symbols.get(1).getChildren().stream().map(DocumentSymbol::getName).toList(), contains("input"));
     }
                                    
-    @Test
-    public void unclosedShapeAtEndOfDocument() {
-        var document = Document.of("namespace com.foo\nstructure S {\n    items: Foo\n");
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "structure S {\n    items: [",
+            "structure S {\n    items: [\n",
+            "structure S {\n    m: {\n",
+            "structure S {\n    items: [Foo",
+            "structure S {\n    items: Foo\n"
+    })
+    public void unclosedShapeAtEndOfDocument(String shape) {
+        var document = Document.of("namespace com.foo\n" + shape);
         List<DocumentSymbol> symbols = getDocumentSymbols(document);
 
         assertThat(symbols.stream().map(DocumentSymbol::getName).toList(), contains("com.foo", "S"));
         assertThat(symbols.get(1).getRange().getEnd(), equalTo(document.end()));
+    }
+
+    @Test
+    public void idl21Syntax() {
+        var document = Document.of("""
+                $version: "2.1"
+                namespace com.foo
+
+                structure S {
+                    @pattern(#re "^\\d{5}(-\\d{4})?$")
+                    1. zip: String = #b ".PNG\\x0D\\x0A"
+                    2. items: [Foo]
+                    3. byName: {
+                        // comment
+                        String: [Foo]
+                    }
+                    4. $elided
+                    created: Timestamp = #timestamp "2024-01-01T00:00:00Z"
+                    data: Blob = #hex \"""
+                        89 50 4e 47 # PNG
+                        \"""
+                    last: [Foo]
+                }
+
+                structure T {
+                    t: String
+                }
+                """);
+        List<DocumentSymbol> symbols = getDocumentSymbols(document);
+
+        assertThat(symbols.stream().map(DocumentSymbol::getName).toList(), contains("com.foo", "S", "T"));
+
+        var members = symbols.get(1).getChildren();
+        assertThat(members.stream().map(DocumentSymbol::getName).toList(),
+                contains("zip", "items", "byName", "$elided", "created", "data", "last"));
+        assertThat(members.stream().map(DocumentSymbol::getDetail).toList(),
+                contains("String", "[Foo]", "{String: [Foo]}", null, "Timestamp", "Blob", "[Foo]"));
+
+        assertThat(members.get(1).getRange(), hasText(document, equalTo("2. items: [Foo]")));
+        assertThat(members.get(1).getSelectionRange(), hasText(document, equalTo("items")));
+        assertThat(members.get(3).getRange(), hasText(document, equalTo("4. $elided")));
+        assertThat(members.get(3).getSelectionRange(), hasText(document, equalTo("$elided")));
+
+        assertThat(symbols.get(2).getChildren().stream().map(DocumentSymbol::getName).toList(), contains("t"));
     }
 
     private static List<DocumentSymbol> getDocumentSymbols(Document document) {

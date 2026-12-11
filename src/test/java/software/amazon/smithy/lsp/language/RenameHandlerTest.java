@@ -29,6 +29,8 @@ import software.amazon.smithy.lsp.document.Document;
 import software.amazon.smithy.lsp.project.IdlFile;
 import software.amazon.smithy.lsp.project.Project;
 import software.amazon.smithy.lsp.project.ProjectTest;
+import software.amazon.smithy.model.Model;
+import software.amazon.smithy.model.validation.Severity;
 
 public class RenameHandlerTest {
     @Test
@@ -945,6 +947,125 @@ public class RenameHandlerTest {
                 """);
 
         assertThat(() -> getEdits("Bar", twp), throwsWithMessage(containsString("jar")));
+    }
+
+    @Test
+    public void renamesInlineCollectionTargets() {
+        var twp = TextWithPositions.from("""
+                $version: "2.1"
+                namespace com.foo
+                
+                string %Foo
+                
+                structure Bar {
+                    a: %Foo
+                    b: [%Foo]
+                    c: {%Foo: [%Foo]}
+                    d: [
+                        // comment
+                        %Foo
+                    ]
+                }
+                """);
+        var result = getEdits("Baz", twp);
+
+        assertHasEditsForAllPositions(result, twp);
+        String expected = """
+                $version: "2.1"
+                namespace com.foo
+                
+                string Baz
+                
+                structure Bar {
+                    a: Baz
+                    b: [Baz]
+                    c: {Baz: [Baz]}
+                    d: [
+                        // comment
+                        Baz
+                    ]
+                }
+                """;
+        assertAllEditsMake(result, expected);
+
+        var events = Model.assembler().addUnparsedModel("renamed.smithy", expected).assemble().getValidationEvents();
+        assertThat(events.stream().filter(event -> event.getSeverity() == Severity.ERROR).toList(), empty());
+    }
+
+    @Test
+    public void renamesInlineCollectionTargetsAcrossFiles() {
+        var twp1 = TextWithPositions.from("""
+                $version: "2.1"
+                namespace com.foo
+                
+                string %Foo
+                """);
+        var twp2 = TextWithPositions.from("""
+                $version: "2.1"
+                namespace com.bar
+                
+                use com.foo#%Foo
+                
+                structure Bar {
+                    a: [%Foo]
+                    b: {String: [com.foo#%Foo]}
+                }
+                """);
+        var result = getEdits("Baz", twp1, twp2);
+
+        assertHasEditsForAllPositions(result, twp1, twp2);
+        for (var workspaceEdit : result.edits) {
+            var edited1 = getEditedText(result.workspace, workspaceEdit, "model-1.smithy");
+            assertThat(edited1, stringEquals("""
+                    $version: "2.1"
+                    namespace com.bar
+                    
+                    use com.foo#Baz
+                    
+                    structure Bar {
+                        a: [Baz]
+                        b: {String: [com.foo#Baz]}
+                    }
+                    """));
+        }
+    }
+
+    @Test
+    public void doesNotRenameInTaggedLiterals() {
+        var twp = TextWithPositions.from("""
+                $version: "2.1"
+                namespace com.foo
+
+                @trait
+                @idRef
+                string ref
+
+                string %Foo
+
+                @ref(#re "Foo")
+                structure Bar {
+                    a: %Foo
+                }
+                """);
+        var result = getEdits("Baz", twp);
+
+        assertHasEditsForAllPositions(result, twp);
+        // Tagged literals are opaque, so the idRef isn't a reference
+        assertAllEditsMake(result, """
+                $version: "2.1"
+                namespace com.foo
+
+                @trait
+                @idRef
+                string ref
+
+                string Baz
+
+                @ref(#re "Foo")
+                structure Bar {
+                    a: Baz
+                }
+                """);
     }
 
     private static void assertHasEditsForAllPositions(GetEditsResult result, TextWithPositions... twps) {
