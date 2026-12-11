@@ -2,6 +2,10 @@
 
 ## next
 
+### Features
+
+* Added a 200 ms delay before rebuilding the model after a change to a Smithy file, restarted by each change, so quick edits rebuild once. Saving still rebuilds right away. ([#329](https://github.com/smithy-lang/smithy-language-server/pull/329))
+
 ### Other
 
 * Bumped lsp4j to 1.0.0 ([#328](https://github.com/smithy-lang/smithy-language-server/pull/328))

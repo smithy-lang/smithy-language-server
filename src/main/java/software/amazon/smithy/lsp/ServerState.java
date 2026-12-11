@@ -199,8 +199,20 @@ public final class ServerState implements ManagedFiles {
         lifecycleTasks.cancelAllTasks();
 
         String projectName = root.toString();
+        Project oldProject = projects.get(projectName);
         try {
             Project updatedProject = ProjectLoader.load(root, this);
+
+            // The reload has the current text of open files, so pending rebuilds of the old
+            // project are superseded. Otherwise, they could send its diagnostics after the
+            // reload's.
+            if (oldProject != null) {
+                for (String uri : managedUris) {
+                    if (oldProject.getProjectFile(uri) != null) {
+                        lifecycleTasks.startRebuild(uri);
+                    }
+                }
+            }
 
             if (updatedProject.type() == Project.Type.EMPTY) {
                 removeProjectAndResolve(projectName);

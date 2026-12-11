@@ -471,6 +471,73 @@ public class SmithyLanguageServerTest {
     }
 
     @Test
+    public void reloadingAProjectSupersedesItsPendingRebuilds() throws Exception {
+        String modelA = safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                structure Foo {
+                    data: Blob = #hex "ab"
+                }
+                """);
+        String modelB = safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                @unknown
+                string Bar
+                """);
+        TestWorkspace workspace = TestWorkspace.multipleModels(modelA, modelB);
+        StubClient client = new StubClient();
+        SmithyLanguageServer server = initFromWorkspace(workspace, client);
+        String uriA = workspace.getUri("model-0.smithy");
+        String uriB = workspace.getUri("model-1.smithy");
+        server.didOpen(new RequestBuilders.DidOpen().uri(uriA).text(modelA).build());
+        server.didOpen(new RequestBuilders.DidOpen().uri(uriB).text(modelB).build());
+
+        // Loading A throws on an odd number of hex digits, so B's change is lost with A's
+        server.didChange(new RequestBuilders.DidChange()
+                .uri(uriA)
+                .range(new RangeBuilder().startLine(4).startCharacter(24).endLine(4).endCharacter(24).build())
+                .text("c")
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+        server.didChange(new RequestBuilders.DidChange()
+                .uri(uriB)
+                .range(new RangeBuilder().startLine(5).startCharacter(0).endLine(5).endCharacter(0).build())
+                .text("string Baz\n")
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        // Fixing A schedules a rebuild that would send B's diagnostics. Before it runs, the
+        // project is reloaded with a file that defines B's trait.
+        server.didChange(new RequestBuilders.DidChange()
+                .uri(uriA)
+                .range(new RangeBuilder().startLine(4).startCharacter(24).endLine(4).endCharacter(25).build())
+                .text("")
+                .build());
+        workspace.addModel("trait.smithy", safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                @trait
+                structure unknown {}
+                """));
+        List<String> sources = new ArrayList<>(workspace.getConfig().getSources());
+        sources.add("trait.smithy");
+        workspace.updateConfig(workspace.getConfig().toBuilder().sources(sources).build());
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(workspace.getUri("smithy-build.json"), FileChangeType.Changed)
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+        // The reload cancels the rebuild's task, so wait for the rebuild itself
+        Thread.sleep(1000);
+
+        assertThat(lastDiagnostics(client, uriB),
+                not(hasItem(diagnosticWithMessage(containsString("Model.UnresolvedTrait")))));
+    }
+
+    @Test
     public void closingAFileWhoseUnsavedChangesFailToLoadLoadsItFromDisk() throws Exception {
         String modelA = safeString("""
                 $version: "2.1"
@@ -545,6 +612,40 @@ public class SmithyLanguageServerTest {
 
         assertThat(server.getState().findProjectAndFile(uri).project().modelResult(),
                 hasValue(not(hasShapeWithId("com.foo#Unsaved"))));
+    }
+
+    @Test
+    public void quickSuccessiveChangesRebuildOnce() throws Exception {
+        String model = safeString("""
+                $version: "2"
+                namespace com.foo
+
+                string Foo
+                """);
+        TestWorkspace workspace = TestWorkspace.singleModel(model);
+        StubClient client = new StubClient();
+        SmithyLanguageServer server = initFromWorkspace(workspace, client);
+        String uri = workspace.getUri("main.smithy");
+        server.didOpen(new RequestBuilders.DidOpen().uri(uri).text(model).build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+        client.clear();
+
+        for (String name : List.of("A", "B", "C")) {
+            server.didChange(new RequestBuilders.DidChange()
+                    .uri(uri)
+                    .range(LspAdapter.point(4, 0))
+                    .text(safeString("string " + name + "\n"))
+                    .build());
+            Thread.sleep(10);
+        }
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        assertThat(client.diagnostics.stream().filter(params -> params.getUri().equals(uri)).count(),
+                equalTo(1L));
+        assertThat(server.getState().findProjectAndFile(uri).project().modelResult(), hasValue(allOf(
+                hasShapeWithId("com.foo#A"),
+                hasShapeWithId("com.foo#B"),
+                hasShapeWithId("com.foo#C"))));
     }
 
     // The diagnostics last sent to the client for uri
