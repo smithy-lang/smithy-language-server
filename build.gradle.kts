@@ -263,6 +263,11 @@ runtime {
     }
 }
 
+// Clients such as the Smithy VS Code extension list versions from the GitHub releases feed, download
+// release assets directly, and cache each version after the first download. They rely on tags being
+// the bare version (e.g. 0.10.0, no "v" prefix), VERSION, checksums_sha256.txt, the zip names, and
+// bin/ and lib/ inside each zip. Once a release is published, don't delete or retag it, or replace,
+// rename, or delete its assets; publish fixes in a new version.
 jreleaser {
     dryrun = false
 
