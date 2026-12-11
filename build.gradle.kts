@@ -39,7 +39,7 @@ plugins {
 
     id("org.beryx.runtime") version "2.0.1"
 
-    id("org.jreleaser") version "1.13.0"
+    id("org.jreleaser") version "1.27.0"
 }
 
 repositories {
