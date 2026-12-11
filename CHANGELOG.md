@@ -2,6 +2,10 @@
 
 ## next
 
+### Features
+
+* Added a 200 ms delay before rebuilding the model after a change to a Smithy file, restarted by each change, so quick edits rebuild once. Saving still rebuilds right away. ([#329](https://github.com/smithy-lang/smithy-language-server/pull/329))
+
 ### Bug fixes
 
 * Fixed hover and other requests landing on the wrong shape after opening a Smithy file whose text differs from the file on disk, like unsaved changes or other line endings ([#337](https://github.com/smithy-lang/smithy-language-server/pull/337))
