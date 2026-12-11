@@ -17,6 +17,7 @@ package software.amazon.smithy.lsp;
 
 import static java.util.concurrent.CompletableFuture.completedFuture;
 import static java.util.concurrent.CompletableFuture.supplyAsync;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.eclipse.lsp4j.jsonrpc.CompletableFutures.computeAsync;
 
 import java.io.IOException;
@@ -146,6 +147,7 @@ public class SmithyLanguageServer implements
         LanguageServer, LanguageClientAware, SmithyProtocolExtensions, WorkspaceService, TextDocumentService {
     private static final Logger LOGGER = Logger.getLogger(SmithyLanguageServer.class.getName());
     private static final ServerCapabilities CAPABILITIES;
+    private static final long DID_CHANGE_REBUILD_DELAY_MILLIS = 200;
 
     static {
         ServerCapabilities capabilities = new ServerCapabilities();
@@ -520,9 +522,13 @@ public class SmithyLanguageServer implements
                 // TODO: A consequence of this is that any existing validation events are cleared, which
                 //  is kinda annoying.
                 // Report any parse/shape/trait loading errors
+                // The rebuild waits for the user to stop typing. A later didChange or didSave of the
+                // file supersedes it, so it's skipped.
                 BooleanSupplier isSuperseded = state.lifecycleTasks().startRebuild(uri);
-                CompletableFuture<Void> future = rebuildProject(projectAndFile,
-                        () -> project.updateModelWithoutValidating(uri, isSuperseded))
+                CompletableFuture<Void> future = CompletableFuture
+                        .runAsync(rebuildTask(projectAndFile,
+                                () -> project.updateModelWithoutValidating(uri, isSuperseded)),
+                                CompletableFuture.delayedExecutor(DID_CHANGE_REBUILD_DELAY_MILLIS, MILLISECONDS))
                         .thenRunAsync(() -> publishFileDiagnostics(projectAndFile));
 
                 state.lifecycleTasks().putTask(uri, future);
@@ -845,6 +851,10 @@ public class SmithyLanguageServer implements
     // stage as update, not a later one, since a later didChange of the file cancels the stages that
     // haven't run yet, and the next rebuild won't report those files again.
     private CompletableFuture<Void> rebuildProject(ProjectAndFile projectAndFile, Supplier<Set<String>> update) {
+        return CompletableFuture.runAsync(rebuildTask(projectAndFile, update));
+    }
+
+    private Runnable rebuildTask(ProjectAndFile projectAndFile, Supplier<Set<String>> update) {
         // The managed files are only read on this thread
         List<ProjectAndFile> otherManaged = new ArrayList<>();
         for (ProjectAndFile managed : state.getAllManaged()) {
@@ -854,15 +864,14 @@ public class SmithyLanguageServer implements
                 otherManaged.add(managed);
             }
         }
-        return CompletableFuture
-                .runAsync(() -> {
-                    Set<String> changedPaths = update.get();
-                    for (ProjectAndFile managed : otherManaged) {
-                        if (changedPaths.contains(managed.file().path())) {
-                            publishFileDiagnostics(managed);
-                        }
-                    }
-                });
+        return () -> {
+            Set<String> changedPaths = update.get();
+            for (ProjectAndFile managed : otherManaged) {
+                if (changedPaths.contains(managed.file().path())) {
+                    publishFileDiagnostics(managed);
+                }
+            }
+        };
     }
 
     private CompletableFuture<Void> sendFileDiagnostics(ProjectAndFile projectAndFile) {
