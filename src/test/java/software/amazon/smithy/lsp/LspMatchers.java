@@ -125,12 +125,12 @@ public final class LspMatchers {
         return new CustomTypeSafeMatcher<>("has matching message") {
             @Override
             protected boolean matchesSafely(Diagnostic item) {
-                return message.matches(item.getMessage());
+                return message.matches(item.getMessage().getLeft());
             }
 
             @Override
             public void describeMismatchSafely(Diagnostic event, Description description) {
-                description.appendDescriptionOf(message).appendText("was " + event.getMessage());
+                description.appendDescriptionOf(message).appendText("was " + event.getMessage().getLeft());
             }
         };
     }

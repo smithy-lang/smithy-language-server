@@ -48,7 +48,7 @@ repositories {
 }
 
 dependencies {
-    implementation("org.eclipse.lsp4j:org.eclipse.lsp4j:0.23.1")
+    implementation("org.eclipse.lsp4j:org.eclipse.lsp4j:1.0.0")
     implementation("software.amazon.smithy:smithy-build:[$smithyVersion, 2.0[")
     implementation("software.amazon.smithy:smithy-cli:[$smithyVersion, 2.0[")
     implementation("software.amazon.smithy:smithy-model:[$smithyVersion, 2.0[")

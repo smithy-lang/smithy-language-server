@@ -295,7 +295,8 @@ public class SmithyLanguageServer implements
 
     private void registerDocumentSynchronization() {
         List<DocumentFilter> buildDocumentSelector = List.of(
-                new DocumentFilter("json", "file", "**/{smithy-build,.smithy-project}.json"));
+                new DocumentFilter("json", "file",
+                        Either.forLeft("**/{smithy-build,.smithy-project}.json")));
 
         var openCloseBuildOpts = new TextDocumentRegistrationOptions(buildDocumentSelector);
         var changeBuildOpts = new TextDocumentChangeRegistrationOptions(TextDocumentSyncKind.Incremental);

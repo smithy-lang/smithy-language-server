@@ -370,7 +370,7 @@ public class SmithyLanguageServerTest {
 
         assertThat(diagnostics, hasSize(1));
         Diagnostic diagnostic = diagnostics.get(0);
-        assertThat(diagnostic.getMessage(), startsWith("Target.UnresolvedShape"));
+        assertThat(diagnostic.getMessage().getLeft(), startsWith("Target.UnresolvedShape"));
 
         Document document = server.getState().findProjectAndFile(uri).file().document();
         assertThat(diagnostic.getRange(), hasText(document, equalTo("Bar")));
@@ -728,7 +728,7 @@ public class SmithyLanguageServerTest {
 
         assertThat(diagnostics, hasSize(1));
         Diagnostic diagnostic = diagnostics.get(0);
-        assertThat(diagnostic.getMessage(), startsWith("Model.UnresolvedTrait"));
+        assertThat(diagnostic.getMessage().getLeft(), startsWith("Model.UnresolvedTrait"));
 
         Document document = server.getState().findProjectAndFile(uri).file().document();
         assertThat(diagnostic.getRange(), hasText(document, equalTo("@bar")));
@@ -773,7 +773,7 @@ public class SmithyLanguageServerTest {
 
         assertThat(diagnostics, hasSize(1));
         Diagnostic diagnostic = diagnostics.get(0);
-        assertThat(diagnostic.getMessage(), containsString("Missing required member"));
+        assertThat(diagnostic.getMessage().getLeft(), containsString("Missing required member"));
         // TODO: In this case, the event is attachedProjects to the shape, but the shape isn't in the model
         //  because it could not be successfully created. So we can't know the actual position of
         //  the shape, because determining it depends on where its defined in the model.

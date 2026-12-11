@@ -1,5 +1,11 @@
 # Smithy Language Server Changelog
 
+## next
+
+### Other
+
+* Bumped lsp4j to 1.0.0 ([#328](https://github.com/smithy-lang/smithy-language-server/pull/328))
+
 ## 0.11.0 (2026-12-10)
 
 ### Features
