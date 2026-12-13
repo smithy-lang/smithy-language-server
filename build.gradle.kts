@@ -43,7 +43,11 @@ plugins {
 }
 
 repositories {
-    mavenLocal()
+    if (providers.gradleProperty("useMavenLocal").map { it.isEmpty() || it.toBoolean() }.getOrElse(false)) {
+        mavenLocal {
+            content { includeGroup("software.amazon.smithy") }
+        }
+    }
     mavenCentral()
 }
 
