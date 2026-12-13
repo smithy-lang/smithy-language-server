@@ -150,7 +150,7 @@ def launch(zip_path, version):
         (project / "model").mkdir(parents=True)
         (project / "smithy-build.json").write_text('{"version": "1.0", "sources": ["model"]}\n')
         model = project / "model" / "main.smithy"
-        model.write_text(MODEL)
+        model.write_text(MODEL, newline="\n")
         model_uri = model.as_uri()
 
         server = Server([str(launcher), "0"])
