@@ -547,7 +547,7 @@ public class SmithyLanguageServer implements
 
         // A Smithy file in a project has the parse and model of its current text, which is the file
         // on disk if it wasn't open. If it's opened with other text, like unsaved changes or other
-        // line endings, it needs the reparse and rebuild of a didChange.
+        // line endings, it needs to be reparsed, and the model rebuilt and validated.
         String text = params.getTextDocument().getText();
         ProjectAndFile current = state.findProjectAndFile(uri);
         boolean textChanged = current != null
@@ -562,7 +562,7 @@ public class SmithyLanguageServer implements
                 Project project = projectAndFile.project();
                 BooleanSupplier isSuperseded = state.lifecycleTasks().startRebuild(uri);
                 CompletableFuture<Void> future = rebuildProject(projectAndFile,
-                        () -> project.updateModelWithoutValidating(uri, isSuperseded))
+                        () -> project.updateAndValidateModel(uri, isSuperseded))
                         .thenRunAsync(() -> publishFileDiagnostics(projectAndFile));
                 state.lifecycleTasks().putTask(uri, future);
                 return;

@@ -592,6 +592,48 @@ public class SmithyLanguageServerTest {
         assertHoverOnBar(server, uri);
     }
 
+    private static final String INVALID_LENGTH_MODEL = """
+            $version: "2"
+
+            namespace com.foo
+
+            @length(min: 5, max: 1)
+            string Bar
+            """;
+
+    @Test
+    public void openingAFileWithUnsavedChangesPublishesValidationEvents() throws Exception {
+        TestWorkspace workspace = workspaceWithModelOnDisk(
+                INVALID_LENGTH_MODEL.replace("@length(min: 5, max: 1)\n", ""));
+
+        assertThat(diagnosticsAfterOpening(workspace, INVALID_LENGTH_MODEL),
+                hasItem(diagnosticWithMessage(containsString("`min` value greater than its `max` value"))));
+    }
+
+    @Test
+    public void openingAFileWithOtherLineEndingsThanOnDiskPublishesValidationEvents() throws Exception {
+        TestWorkspace workspace = workspaceWithModelOnDisk(INVALID_LENGTH_MODEL.replace("\n", "\r\n"));
+
+        assertThat(diagnosticsAfterOpening(workspace, INVALID_LENGTH_MODEL),
+                hasItem(diagnosticWithMessage(containsString("`min` value greater than its `max` value"))));
+    }
+
+    // Opens model/main.smithy with text, and returns the diagnostics last sent for it
+    private static List<Diagnostic> diagnosticsAfterOpening(TestWorkspace workspace, String text)
+            throws Exception {
+        String uri = workspace.getUri("model/main.smithy");
+        StubClient client = new StubClient();
+        SmithyLanguageServer server = new SmithyLanguageServer();
+        server.connect(client);
+        server.initialize(RequestBuilders.initialize()
+                .workspaceFolder(workspace.getRoot().toUri().toString(), workspace.getName())
+                .build())
+                .get();
+        server.didOpen(RequestBuilders.didOpen().uri(uri).text(text).build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+        return lastDiagnostics(client, uri);
+    }
+
     private static TestWorkspace workspaceWithModelOnDisk(String onDisk) {
         TestWorkspace workspace = TestWorkspace.emptyWithDirSource();
         workspace.addModel("model/main.smithy", onDisk);
