@@ -545,7 +545,29 @@ public class SmithyLanguageServer implements
 
         state.lifecycleTasks().cancelTask(uri);
 
-        ProjectAndFile projectAndFile = state.open(uri, params.getTextDocument().getText());
+        // A Smithy file in a project has the parse and model of its current text, which is the file
+        // on disk if it wasn't open. If it's opened with other text, like unsaved changes or other
+        // line endings, it needs to be reparsed, and the model rebuilt and validated.
+        String text = params.getTextDocument().getText();
+        ProjectAndFile current = state.findProjectAndFile(uri);
+        boolean textChanged = current != null
+                && current.file() instanceof SmithyFile
+                && !current.file().document().copyText().equals(text);
+
+        ProjectAndFile projectAndFile = state.open(uri, text);
+
+        if (textChanged) {
+            projectAndFile.file().reparse();
+            if (!this.serverOptions.getOnlyReloadOnSave()) {
+                Project project = projectAndFile.project();
+                BooleanSupplier isSuperseded = state.lifecycleTasks().startRebuild(uri);
+                CompletableFuture<Void> future = rebuildProject(projectAndFile,
+                        () -> project.updateAndValidateModel(uri, isSuperseded))
+                        .thenRunAsync(() -> publishFileDiagnostics(projectAndFile));
+                state.lifecycleTasks().putTask(uri, future);
+                return;
+            }
+        }
 
         state.lifecycleTasks().putTask(uri, sendFileDiagnostics(projectAndFile));
     }

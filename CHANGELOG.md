@@ -2,6 +2,10 @@
 
 ## next
 
+### Bug fixes
+
+* Fixed hover and other requests landing on the wrong shape after opening a Smithy file whose text differs from the file on disk, like unsaved changes or other line endings ([#337](https://github.com/smithy-lang/smithy-language-server/pull/337))
+
 ### Other
 
 * Bumped lsp4j to 1.0.0 ([#328](https://github.com/smithy-lang/smithy-language-server/pull/328))
