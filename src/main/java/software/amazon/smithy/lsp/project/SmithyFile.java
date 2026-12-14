@@ -20,7 +20,12 @@ public sealed class SmithyFile implements ProjectFile permits IdlFile {
         this.document = document;
     }
 
-    static SmithyFile create(String path, Document document) {
+    /**
+     * @param path The path of the file
+     * @param document The document of the file
+     * @return A Smithy file, which is an {@link IdlFile} if the path ends in {@code .smithy}
+     */
+    public static SmithyFile create(String path, Document document) {
         // TODO: Make a better abstraction for loading an arbitrary project file
         if (path.endsWith(".smithy")) {
             Syntax.IdlParseResult parse = Syntax.parseIdl(document);

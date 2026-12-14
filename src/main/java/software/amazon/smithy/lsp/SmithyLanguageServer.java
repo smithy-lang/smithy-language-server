@@ -20,6 +20,7 @@ import static java.util.concurrent.CompletableFuture.supplyAsync;
 import static org.eclipse.lsp4j.jsonrpc.CompletableFutures.computeAsync;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -130,6 +131,7 @@ import software.amazon.smithy.lsp.project.BuildFile;
 import software.amazon.smithy.lsp.project.IdlFile;
 import software.amazon.smithy.lsp.project.Project;
 import software.amazon.smithy.lsp.project.ProjectAndFile;
+import software.amazon.smithy.lsp.project.ProjectFile;
 import software.amazon.smithy.lsp.project.SmithyFile;
 import software.amazon.smithy.lsp.protocol.LspAdapter;
 import software.amazon.smithy.lsp.syntax.StatementView;
@@ -652,19 +654,41 @@ public class SmithyLanguageServer implements
         return completedFuture(unresolved);
     }
 
+    // A client that registers document sync dynamically may request a file before it sends
+    // didOpen, so a Smithy file that isn't tracked is read from disk.
+    private ProjectFile findFileOrReadFromDisk(String uri) {
+        ProjectAndFile projectAndFile = state.findProjectAndFile(uri);
+        if (projectAndFile != null) {
+            return projectAndFile.file();
+        }
+
+        if (!uri.startsWith("file:")) {
+            return null;
+        }
+        String path = LspAdapter.toPath(uri);
+        if (!path.endsWith(".smithy")) {
+            return null;
+        }
+        try {
+            return SmithyFile.create(path, Document.of(IoUtils.readUtf8File(path)));
+        } catch (UncheckedIOException e) {
+            return null;
+        }
+    }
+
     @Override
     public CompletableFuture<List<Either<SymbolInformation, DocumentSymbol>>>
     documentSymbol(DocumentSymbolParams params) {
         LOGGER.finest("DocumentSymbol");
 
         String uri = params.getTextDocument().getUri();
-        ProjectAndFile projectAndFile = state.findProjectAndFile(uri);
-        if (projectAndFile == null) {
+        ProjectFile file = findFileOrReadFromDisk(uri);
+        if (file == null) {
             client.unknownFileError(uri, "document symbol");
             return completedFuture(Collections.emptyList());
         }
 
-        if (!(projectAndFile.file() instanceof IdlFile idlFile)) {
+        if (!(file instanceof IdlFile idlFile)) {
             return completedFuture(List.of());
         }
 
@@ -678,13 +702,13 @@ public class SmithyLanguageServer implements
         LOGGER.finest("FoldingRange");
 
         String uri = params.getTextDocument().getUri();
-        ProjectAndFile projectAndFile = state.findProjectAndFile(uri);
-        if (projectAndFile == null) {
+        ProjectFile file = findFileOrReadFromDisk(uri);
+        if (file == null) {
             client.unknownFileError(uri, "folding range");
             return completedFuture(Collections.emptyList());
         }
 
-        if (!(projectAndFile.file() instanceof IdlFile idlFile)) {
+        if (!(file instanceof IdlFile idlFile)) {
             return completedFuture(List.of());
         }
 
@@ -698,13 +722,13 @@ public class SmithyLanguageServer implements
         LOGGER.finest("InlayHint");
 
         String uri = params.getTextDocument().getUri();
-        ProjectAndFile projectAndFile = state.findProjectAndFile(uri);
-        if (projectAndFile == null) {
+        ProjectFile file = findFileOrReadFromDisk(uri);
+        if (file == null) {
             client.unknownFileError(uri, "inlay hint");
             return completedFuture(Collections.emptyList());
         }
 
-        if (!(projectAndFile.file() instanceof IdlFile idlFile)) {
+        if (!(file instanceof IdlFile idlFile)) {
             return completedFuture(List.of());
         }
 

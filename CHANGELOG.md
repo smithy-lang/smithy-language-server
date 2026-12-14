@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+* Fixed document symbols, folding ranges, and inlay hints being empty for an open Smithy file that isn't in a project when the server starts ([#335](https://github.com/smithy-lang/smithy-language-server/pull/335))
 * Fixed hover and other requests landing on the wrong shape after opening a Smithy file whose text differs from the file on disk, like unsaved changes or other line endings ([#337](https://github.com/smithy-lang/smithy-language-server/pull/337))
 
 ### Other
