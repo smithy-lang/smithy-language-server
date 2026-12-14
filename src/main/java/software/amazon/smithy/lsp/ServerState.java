@@ -26,7 +26,6 @@ import software.amazon.smithy.lsp.project.ProjectAndFile;
 import software.amazon.smithy.lsp.project.ProjectChange;
 import software.amazon.smithy.lsp.project.ProjectFile;
 import software.amazon.smithy.lsp.project.ProjectLoader;
-import software.amazon.smithy.lsp.project.SmithyFile;
 import software.amazon.smithy.lsp.protocol.LspAdapter;
 import software.amazon.smithy.model.validation.ValidationEvent;
 import software.amazon.smithy.utils.IoUtils;
@@ -142,12 +141,12 @@ public final class ServerState implements ManagedFiles {
 
     /**
      * Closes a file, which drops its project if it's detached or unresolved.
-     * The text of a closed file is what's on disk, so if a Smithy file in a
-     * project has unsaved changes, its document is reverted to the file.
+     * The text of a closed file is what's on disk, so if a file in a project
+     * has unsaved changes, its document is reverted to the file.
      *
      * @param uri The URI of the file to close.
      * @return The file, if its document was reverted, so its project needs a
-     *  rebuild, otherwise {@code null}.
+     *  rebuild, or its config a validation, otherwise {@code null}.
      */
     ProjectAndFile close(String uri) {
         managedUris.remove(uri);
@@ -161,16 +160,16 @@ public final class ServerState implements ManagedFiles {
             projects.remove(uri);
             return null;
         }
-        if (projectAndFile.file() instanceof SmithyFile smithyFile && revertToDisk(smithyFile)) {
+        if (revertToDisk(projectAndFile.file())) {
             return projectAndFile;
         }
         return null;
     }
 
     // Returns whether the document had unsaved changes
-    private static boolean revertToDisk(SmithyFile smithyFile) {
+    private static boolean revertToDisk(ProjectFile projectFile) {
         // The model stores the paths of files in jars as URIs, and they're read-only
-        String path = smithyFile.path();
+        String path = projectFile.path();
         if (LspAdapter.isJarFile(path) || LspAdapter.isSmithyJarFile(path)) {
             return false;
         }
@@ -181,12 +180,12 @@ public final class ServerState implements ManagedFiles {
             // The file was moved or deleted, which a file event reports
             return false;
         }
-        Document document = smithyFile.document();
+        Document document = projectFile.document();
         if (document.copyText().equals(text)) {
             return false;
         }
         document.applyEdit(null, text);
-        smithyFile.reparse();
+        projectFile.reparse();
         return true;
     }
 
