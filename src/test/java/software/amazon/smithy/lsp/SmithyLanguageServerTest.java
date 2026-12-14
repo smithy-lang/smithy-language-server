@@ -547,6 +547,84 @@ public class SmithyLanguageServerTest {
                 hasValue(not(hasShapeWithId("com.foo#Unsaved"))));
     }
 
+    private static final String OPENED_MODEL = """
+            $version: "2"
+
+            namespace com.foo
+
+            structure Foo {
+                bar: Bar
+            }
+
+            string Bar
+            """;
+
+    @Test
+    public void openingAFileWithUnsavedChangesUpdatesTheModel() throws Exception {
+        // The namespace was renamed in the editor but not saved
+        TestWorkspace workspace = workspaceWithModelOnDisk(
+                OPENED_MODEL.replace("namespace com.foo", "namespace com.example"));
+        String uri = workspace.getUri("model/main.smithy");
+        SmithyLanguageServer server = initAndOpen(workspace, uri, new JsonObject());
+
+        assertThat(server.getState().findProjectAndFile(uri).project().modelResult(),
+                hasValue(hasShapeWithId("com.foo#Bar")));
+        assertHoverOnBar(server, uri);
+    }
+
+    @Test
+    public void openingAFileWithOtherLineEndingsThanOnDisk() throws Exception {
+        TestWorkspace workspace = workspaceWithModelOnDisk(OPENED_MODEL.replace("\n", "\r\n"));
+        String uri = workspace.getUri("model/main.smithy");
+        SmithyLanguageServer server = initAndOpen(workspace, uri, new JsonObject());
+
+        assertHoverOnBar(server, uri);
+    }
+
+    @Test
+    public void openingAFileWithOtherLineEndingsThanOnDiskWithOnlyReloadOnSave() throws Exception {
+        TestWorkspace workspace = workspaceWithModelOnDisk(OPENED_MODEL.replace("\n", "\r\n"));
+        String uri = workspace.getUri("model/main.smithy");
+        JsonObject opts = new JsonObject();
+        opts.add("onlyReloadOnSave", new JsonPrimitive(true));
+        SmithyLanguageServer server = initAndOpen(workspace, uri, opts);
+
+        assertHoverOnBar(server, uri);
+    }
+
+    private static TestWorkspace workspaceWithModelOnDisk(String onDisk) {
+        TestWorkspace workspace = TestWorkspace.emptyWithDirSource();
+        workspace.addModel("model/main.smithy", onDisk);
+        return workspace;
+    }
+
+    // Opens uri with OPENED_MODEL
+    private static SmithyLanguageServer initAndOpen(TestWorkspace workspace, String uri, JsonObject opts)
+            throws Exception {
+        SmithyLanguageServer server = new SmithyLanguageServer();
+        server.connect(new StubClient());
+        server.initialize(RequestBuilders.initialize()
+                .workspaceFolder(workspace.getRoot().toUri().toString(), workspace.getName())
+                .initializationOptions(opts)
+                .build())
+                .get();
+        server.didOpen(RequestBuilders.didOpen().uri(uri).text(OPENED_MODEL).build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+        return server;
+    }
+
+    // Hovers over the `Bar` in `bar: Bar`
+    private static void assertHoverOnBar(SmithyLanguageServer server, String uri) throws Exception {
+        Hover hover = server.hover(RequestBuilders.positionRequest()
+                .uri(uri)
+                .line(5)
+                .character(10)
+                .buildHover())
+                .get();
+
+        assertThat(hover.getContents().getRight().getValue(), containsString("string Bar"));
+    }
+
     // The diagnostics last sent to the client for uri
     private static List<Diagnostic> lastDiagnostics(StubClient client, String uri) {
         return client.diagnostics.stream()
