@@ -1,0 +1,489 @@
+# Publishes a version to Maven Central and creates its GitHub release, from the artifacts that
+# post-merge.yml built and smoke-tested for the commit.
+#
+# post-merge.yml starts this workflow on main after CI passes on a push to main whose VERSION has
+# no tag yet. The check-version job runs only when started by github-actions[bot], requires the
+# given post-merge.yml run to be a push to main for the commit whose ci-gate job passed, and fails
+# if a draft release for the version already exists.
+#
+# The sign and publish-central jobs run in the `release` environment, which only main can deploy
+# to. They assume arn:aws:iam::975050116954:role/SmithyLanguageServerRelease, whose trust policy
+# accepts only that environment, and read the signing and Maven Central secrets from Secrets
+# Manager.
+#
+# Clients such as the Smithy VS Code extension list versions from the GitHub releases feed,
+# download release assets directly, and cache each version after the first download. They rely on
+# tags being the bare version (e.g. 0.10.0, no "v" prefix), VERSION, checksums_sha256.txt, the zip
+# names, and bin/ and lib/ inside each zip. Once a release is published, don't delete or retag it,
+# or replace, rename, or delete its assets; publish fixes in a new version.
+#
+# A cancelled run can't be started again with "Run workflow"; re-run it instead.
+#
+# If a run fails, use "Re-run failed jobs":
+# - publish-central skips the upload when Maven Central already has the version with the same
+#   files, and fails when the files differ. If it failed after "Deploy to Maven Central" started
+#   uploading, check the deployment in the Central Portal first: a re-run while Central is still
+#   publishing uploads the version again.
+# - github-release reuses a draft release for the commit and publishes it.
+#
+# github-release runs once "Deploy to Maven Central" passes, without waiting for the version to
+# appear on repo1.maven.org. If wait-central fails because Central failed to publish the
+# deployment, use "Re-run this job" on publish-central (not "Re-run failed jobs") to upload the
+# same files again. Central is expected to accept the version again after a failed deployment;
+# this hasn't been tested.
+#
+# A re-run uses this file from the original run. To work around a bug in it, release a new version,
+# or finish the draft from the run's artifacts with `gh release upload <version> --clobber` and
+# `gh release edit <version> --draft=false`.
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full SHA of a commit on main that passed CI
+        required: true
+        type: string
+      post-merge-run-id:
+        description: ID of the post-merge.yml run for the commit
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  COMMIT: ${{ inputs.commit }}
+  POST_MERGE_RUN_ID: ${{ inputs.post-merge-run-id }}
+  MAVEN_PATH: software/amazon/smithy/smithy-language-server
+
+jobs:
+  check-version:
+    name: Check for an unreleased version
+    if: github.actor == 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      # Only callers with push access can see draft releases.
+      contents: write
+    outputs:
+      release: ${{ steps.check.outputs.release }}
+    steps:
+      - name: Require CI to have passed in post-merge.yml for the commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! "$COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::commit must be a full 40-character SHA, got '$COMMIT'"
+            exit 1
+          fi
+          if [[ ! "$POST_MERGE_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::post-merge-run-id must be a run ID, got '$POST_MERGE_RUN_ID'"
+            exit 1
+          fi
+          RUN=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$POST_MERGE_RUN_ID" --jq '[.path, .event, .head_branch, .head_sha] | join(" ")')
+          if [ "$RUN" != ".github/workflows/post-merge.yml push main $COMMIT" ]; then
+            echo "::error::Run $POST_MERGE_RUN_ID must be a post-merge.yml push to main for $COMMIT, got '$RUN'"
+            exit 1
+          fi
+          GATE=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$POST_MERGE_RUN_ID/jobs?per_page=100" --jq '[.jobs[] | select(.name == "ci / ci-gate") | .conclusion] | join(" ")')
+          if [ "$GATE" != "success" ]; then
+            echo "::error::ci / ci-gate in run $POST_MERGE_RUN_ID must have passed, got '$GATE'"
+            exit 1
+          fi
+          echo "Run $POST_MERGE_RUN_ID passed CI for $COMMIT"
+
+      - name: Check whether the commit's version is unreleased
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(gh api -H "Accept: application/vnd.github.raw+json" "repos/$GITHUB_REPOSITORY/contents/VERSION?ref=$COMMIT" | tr -d '[:space:]')
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::VERSION must be a bare version like 1.2.3, got '$VERSION'"
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" > /dev/null 2>&1; then
+            echo "Tag $VERSION already exists, skipping release"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          DRAFT=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$VERSION\") | .target_commitish")
+          if [ -n "$DRAFT" ]; then
+            echo "::error::A draft release for $VERSION targeting $DRAFT already exists. Re-run the failed jobs of the release run that created it, or delete the draft if nothing reached Maven Central."
+            exit 1
+          fi
+          echo "$VERSION is unreleased, releasing $COMMIT"
+          echo "release=true" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Prepare release assets
+    needs: check-version
+    if: needs.check-version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      notes: ${{ steps.notes.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
+
+      - name: Read version
+        id: version
+        run: echo "version=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
+
+      - name: Read release notes from CHANGELOG.md
+        id: notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          NOTES=$(awk -v heading="## $VERSION (" '
+            /^## / { if (found || index($0, heading) != 1) exit; found = 1; print; next }
+            found { print }
+          ' CHANGELOG.md)
+          if [ "$(printf '%s\n' "$NOTES" | grep -c .)" -lt 2 ]; then
+            echo "::error::CHANGELOG.md's first section must be a '## $VERSION (YYYY-MM-DD)' heading with entries"
+            exit 1
+          fi
+          {
+            echo "notes<<EOF_RELEASE_NOTES"
+            echo "$NOTES"
+            echo "EOF_RELEASE_NOTES"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Download release zips from post-merge.yml
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-zips
+          path: assets
+          run-id: ${{ env.POST_MERGE_RUN_ID }}
+          github-token: ${{ github.token }}
+
+      - name: Download Maven staging repository from post-merge.yml
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: maven-staging
+          path: staging
+          run-id: ${{ env.POST_MERGE_RUN_ID }}
+          github-token: ${{ github.token }}
+
+      - name: Check the artifacts' version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python3 .github/scripts/smoke_test.py layout assets/smithy-language-server-*.zip
+          POM="staging/$MAVEN_PATH/$VERSION/smithy-language-server-$VERSION.pom"
+          if [ ! -f "$POM" ]; then
+            echo "::error::The Maven staging repository has no $POM"
+            exit 1
+          fi
+
+      - name: Write checksums and VERSION
+        run: |
+          cd assets
+          sha256sum smithy-language-server-*.zip > checksums_sha256.txt
+          for zip in smithy-language-server-*.zip; do
+            printf '%s' "$(sha256sum "$zip" | cut -d ' ' -f 1)" > "$zip.sha256"
+          done
+          cp ../VERSION VERSION
+          cat checksums_sha256.txt
+
+      - name: Upload release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: assets
+          if-no-files-found: error
+
+      - name: Upload Maven staging repository
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: maven-staging
+          path: staging
+          if-no-files-found: error
+
+  sign:
+    name: Sign release assets
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: assets
+
+      - name: Get AWS credentials
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::975050116954:role/SmithyLanguageServerRelease
+          aws-region: us-west-2
+
+      - name: Read signing secrets
+        uses: aws-actions/aws-secretsmanager-get-secrets@bead814eeb03652a37ff9666716466c9148f14c5 # v4.0.1
+        with:
+          secret-ids: |
+            SIGNING_SECRET_KEY,smithy_signingSecretKey
+            SIGNING_PUBLIC_KEY,smithy_signingPublicKey
+            SIGNING_PASSPHRASE,smithy_signingPassphrase
+
+      - name: Sign the release zips and checksums
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          printf '%s\n' "$SIGNING_SECRET_KEY" | gpg --batch --quiet --import
+          printf '%s\n' "$SIGNING_PUBLIC_KEY" | gpg --batch --quiet --import
+          cd assets
+          for file in smithy-language-server-*.zip checksums_sha256.txt; do
+            printf '%s' "$SIGNING_PASSPHRASE" |
+              gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 0 --armor --detach-sign "$file"
+            gpg --batch --quiet --verify "$file.asc" "$file"
+          done
+          rm -rf "$GNUPGHOME"
+
+      - name: Upload signatures
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-signatures
+          path: assets/*.asc
+          if-no-files-found: error
+
+  publish-central:
+    name: Publish to Maven Central
+    needs: [build, sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: release
+      url: https://central.sonatype.com/artifact/software.amazon.smithy/smithy-language-server/${{ needs.build.outputs.version }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: 21
+          distribution: corretto
+
+      # No cache, so nothing that other runs saved runs in a job that has the publishing secrets.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-disabled: true
+
+      - name: Download Maven staging repository
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: maven-staging
+          path: build/staging
+
+      - name: Get AWS credentials
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::975050116954:role/SmithyLanguageServerRelease
+          aws-region: us-west-2
+
+      - name: Read publishing secrets
+        uses: aws-actions/aws-secretsmanager-get-secrets@bead814eeb03652a37ff9666716466c9148f14c5 # v4.0.1
+        with:
+          secret-ids: |
+            JRELEASER_GPG_SECRET_KEY,smithy_signingSecretKey
+            JRELEASER_GPG_PUBLIC_KEY,smithy_signingPublicKey
+            JRELEASER_GPG_PASSPHRASE,smithy_signingPassphrase
+            JRELEASER_MAVENCENTRAL_USERNAME,smithy_sonatypeUser
+            JRELEASER_MAVENCENTRAL_PASSWORD,smithy_sonatypeToken
+
+      - name: Check whether Maven Central has the version
+        id: central
+        run: |
+          BASE="https://repo1.maven.org/maven2/$MAVEN_PATH/$VERSION"
+          STATUS=$(curl --max-time 30 -s -o /dev/null -w '%{http_code}' "$BASE/smithy-language-server-$VERSION.pom")
+          if [ "$STATUS" = "404" ]; then
+            echo "$VERSION is not on Maven Central"
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$STATUS" != "200" ]; then
+            echo "::error::Expected 200 or 404 for the $VERSION POM on Maven Central, got $STATUS"
+            exit 1
+          fi
+          cd "build/staging/$MAVEN_PATH/$VERSION"
+          for file in smithy-language-server-$VERSION.pom smithy-language-server-$VERSION.module smithy-language-server-$VERSION.jar smithy-language-server-$VERSION-sources.jar smithy-language-server-$VERSION-javadoc.jar; do
+            EXPECTED=$(sha1sum "$file" | cut -d ' ' -f 1)
+            ACTUAL=$(curl --max-time 30 -sSfL "$BASE/$file.sha1" | tr -d '[:space:]')
+            if [ "$EXPECTED" != "$ACTUAL" ]; then
+              echo "::error::Maven Central has $file with sha1 $ACTUAL, expected $EXPECTED. $VERSION was published from a different build; release a new version."
+              exit 1
+            fi
+          done
+          echo "Maven Central already has $VERSION with the same files, skipping the upload"
+          echo "deploy=false" >> "$GITHUB_OUTPUT"
+
+      # Signs the staging artifacts, uploads them, and waits about 33 minutes for PUBLISHED. If
+      # Central is still publishing after that, JReleaser logs a warning and the step passes.
+      - name: Deploy to Maven Central
+        if: steps.central.outputs.deploy == 'true'
+        run: ./gradlew jreleaserDeploy --no-configuration-cache --no-daemon
+
+  github-release:
+    name: Create GitHub release
+    needs: [build, sign, publish-central]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: assets
+
+      - name: Download signatures
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-signatures
+          path: assets
+
+      - name: Create and publish the release
+        env:
+          NOTES: ${{ needs.build.outputs.notes }}
+        run: |
+          RELEASE=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$VERSION\") | [.draft, .target_commitish] | join(\" \")")
+          case "$RELEASE" in
+            "false "*)
+              echo "GitHub release $VERSION is already published"
+              exit 0
+              ;;
+            "")
+              gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --draft --target "$COMMIT" --title "$VERSION" --notes "$NOTES"
+              ;;
+            "true $COMMIT")
+              echo "Reusing the draft release for $VERSION"
+              ;;
+            *)
+              echo "::error::The draft release for $VERSION targets ${RELEASE#true }, expected $COMMIT"
+              exit 1
+              ;;
+          esac
+          gh release upload "$VERSION" assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+
+      - name: Check the tag
+        run: |
+          TAG_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" --jq .object.sha)
+          if [ "$TAG_SHA" != "$COMMIT" ]; then
+            echo "::error::Tag $VERSION points to $TAG_SHA, expected $COMMIT"
+            exit 1
+          fi
+          echo "Tag $VERSION points to $COMMIT"
+
+  verify:
+    name: Verify GitHub release
+    needs: [build, github-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: expected
+
+      - name: Download signatures
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-signatures
+          path: expected
+
+      - name: Compare GitHub release assets with the built files
+        run: |
+          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir served
+          diff <(ls expected) <(ls served)
+          (cd expected && sha256sum -- *) > expected.sha256
+          (cd served && sha256sum -c ../expected.sha256)
+          echo "The GitHub release serves the built files"
+
+      - name: Check the latest release and immutability
+        run: |
+          LATEST=$(curl --max-time 30 -sSfL "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/VERSION" | tr -d '[:space:]')
+          if [ "$LATEST" != "$VERSION" ]; then
+            echo "::error::releases/latest/download/VERSION returned '$LATEST', expected $VERSION"
+            exit 1
+          fi
+          IMMUTABLE=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$VERSION" --jq .immutable)
+          if [ "$IMMUTABLE" != "true" ]; then
+            echo "::error::GitHub release $VERSION is not immutable. Enable release immutability in the repository settings."
+            exit 1
+          fi
+          echo "$VERSION is the latest release and is immutable"
+
+  wait-central:
+    name: Wait for Maven Central
+    needs: [build, publish-central]
+    runs-on: ubuntu-latest
+    timeout-minutes: 245
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - name: Wait for the version on repo1.maven.org
+        run: |
+          URL="https://repo1.maven.org/maven2/$MAVEN_PATH/$VERSION/smithy-language-server-$VERSION.pom"
+          DEADLINE=$((SECONDS + 4 * 60 * 60))
+          while (( SECONDS < DEADLINE )); do
+            STATUS=$(curl --max-time 30 -s -o /dev/null -w '%{http_code}' "$URL")
+            if [ "$STATUS" = "200" ]; then
+              echo "$URL returned 200"
+              exit 0
+            fi
+            echo "$URL returned $STATUS, retrying in 60 seconds"
+            sleep 60
+          done
+          echo "::error::$VERSION did not appear on Maven Central within 4 hours. Check the deployment in the Central Portal."
+          exit 1
+
+      - name: Write job summary
+        run: |
+          {
+            echo "## Released $VERSION"
+            echo
+            echo "- Commit: [\`$COMMIT\`]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$COMMIT)"
+            echo "- GitHub release: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$VERSION"
+            echo "- Maven Central: https://repo1.maven.org/maven2/$MAVEN_PATH/$VERSION/"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -45,17 +45,16 @@ def read_version():
     return version
 
 
-def check_layout(zip_path):
+def check_layout(zip_path, version):
     match = re.fullmatch(r"smithy-language-server-(.+)\.zip", zip_path.name)
     if not match or match.group(1) not in PLATFORMS:
         fail(f"{zip_path.name} must be named smithy-language-server-<platform>.zip, "
              f"with a platform in {sorted(PLATFORMS)}")
     names = set(zipfile.ZipFile(zip_path).namelist())
-    for required in ("bin/smithy-language-server", "bin/smithy-language-server.bat"):
+    for required in ("bin/smithy-language-server", "bin/smithy-language-server.bat",
+                     f"lib/smithy-language-server-{version}.jar"):
         if required not in names:
             fail(f"{zip_path.name} must contain {required} at the zip root")
-    if not any(re.fullmatch(r"lib/[^/]+\.jar", name) for name in names):
-        fail(f"{zip_path.name} must contain lib/*.jar at the zip root")
     print(f"{zip_path.name} has the expected layout")
 
 
@@ -211,12 +210,12 @@ def main():
         if names != expected:
             fail(f"Expected zips {sorted(expected)}, got {sorted(names)}")
         for path in zips:
-            check_layout(path)
+            check_layout(path, version)
         print(f"VERSION is {version}")
     else:
         if len(zips) != 1:
             fail("launch takes one zip")
-        check_layout(zips[0])
+        check_layout(zips[0], version)
         launch(zips[0], version)
 
 

@@ -1,0 +1,52 @@
+# Runs CI on a push to main, then starts release.yml if the VERSION has no tag yet.
+name: post-merge
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  start-release:
+    name: Start release if the version is untagged
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Check whether the version is untagged
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(gh api -H "Accept: application/vnd.github.raw+json" "repos/$GITHUB_REPOSITORY/contents/VERSION?ref=$GITHUB_SHA" | tr -d '[:space:]')
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::VERSION must be a bare version like 1.2.3, got '$VERSION'"
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" > /dev/null 2>&1; then
+            echo "Tag $VERSION already exists, not starting a release"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "$VERSION has no tag, starting a release"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Start release.yml
+        if: steps.check.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main -f commit="$GITHUB_SHA" -f post-merge-run-id="$GITHUB_RUN_ID"
+          echo "Started release.yml for $GITHUB_SHA"
