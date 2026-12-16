@@ -82,6 +82,10 @@ public record StatementView(Syntax.IdlParseResult parseResult, int statementInde
             }
         }
 
+        if (up < 0) {
+            return -1;
+        }
+
         Syntax.Statement last = statements.get(up);
         if (last instanceof Syntax.Statement.MemberStatement memberStatement) {
             // Note: parent() can be null for TraitApplication.
