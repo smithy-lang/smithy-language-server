@@ -538,6 +538,57 @@ public class SmithyLanguageServerTest {
     }
 
     @Test
+    public void pendingRebuildDoesNotSendDiagnosticsAfterAReload() throws Exception {
+        String model = safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                @unknown
+                string Bar
+                """);
+        TestWorkspace workspace = TestWorkspace.singleModel(model);
+        StubClient client = new StubClient();
+        SmithyLanguageServer server = initFromWorkspace(workspace, client);
+        String uri = workspace.getUri("main.smithy");
+        server.didOpen(new RequestBuilders.DidOpen().uri(uri).text(model).build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        server.didChange(new RequestBuilders.DidChange()
+                .uri(uri)
+                .range(new RangeBuilder().startLine(5).startCharacter(0).endLine(5).endCharacter(0).build())
+                .text("string Baz\n")
+                .build());
+        // Before the rebuild runs, a watched file event composes a task onto the rebuild's task,
+        // so the reload cancels the composed task, not the rebuild's.
+        workspace.addModel("other.smithy", safeString("""
+                $version: "2.1"
+                namespace com.foo
+                """));
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(workspace.getUri("other.smithy"), FileChangeType.Created)
+                .build());
+        workspace.addModel("trait.smithy", safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                @trait
+                structure unknown {}
+                """));
+        List<String> sources = new ArrayList<>(workspace.getConfig().getSources());
+        sources.add("trait.smithy");
+        workspace.updateConfig(workspace.getConfig().toBuilder().sources(sources).build());
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(workspace.getUri("smithy-build.json"), FileChangeType.Changed)
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+        // The reload cancels the rebuild's task, so wait for the rebuild itself
+        Thread.sleep(1000);
+
+        assertThat(lastDiagnostics(client, uri),
+                not(hasItem(diagnosticWithMessage(containsString("Model.UnresolvedTrait")))));
+    }
+
+    @Test
     public void closingAFileWhoseUnsavedChangesFailToLoadLoadsItFromDisk() throws Exception {
         String modelA = safeString("""
                 $version: "2.1"

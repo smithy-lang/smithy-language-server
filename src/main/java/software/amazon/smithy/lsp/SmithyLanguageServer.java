@@ -529,7 +529,11 @@ public class SmithyLanguageServer implements
                         .runAsync(rebuildTask(projectAndFile,
                                 () -> project.updateModelWithoutValidating(uri, isSuperseded)),
                                 CompletableFuture.delayedExecutor(DID_CHANGE_REBUILD_DELAY_MILLIS, MILLISECONDS))
-                        .thenRunAsync(() -> publishFileDiagnostics(projectAndFile));
+                        .thenRunAsync(() -> {
+                            if (!isSuperseded.getAsBoolean()) {
+                                publishFileDiagnostics(projectAndFile);
+                            }
+                        });
 
                 state.lifecycleTasks().putTask(uri, future);
             }
