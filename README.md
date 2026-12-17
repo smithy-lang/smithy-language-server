@@ -1,6 +1,6 @@
 # Smithy Language Server
 
-[![Build Status](https://github.com/smithy-lang/smithy-language-server/workflows/ci/badge.svg)](https://github.com/smithy-lang/smithy-language-server/actions/workflows/ci.yml)
+[![Build Status](https://github.com/smithy-lang/smithy-language-server/actions/workflows/post-merge.yml/badge.svg?branch=main)](https://github.com/smithy-lang/smithy-language-server/actions/workflows/post-merge.yml)
 
 A [Language Server Protocol][lsp] implementation for the [Smithy IDL][smithy].
 

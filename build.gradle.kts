@@ -16,10 +16,7 @@
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.gradle.api.tasks.testing.logging.TestLogEvent
 import org.jreleaser.model.Active
-import org.jreleaser.model.Distribution.DistributionType
-import org.jreleaser.model.Stereotype
 import java.util.Properties
-import java.util.regex.Pattern
 
 group = "software.amazon.smithy"
 version = file("VERSION").readText().trim()
@@ -28,7 +25,6 @@ description = "Language Server Protocol implementation for Smithy"
 println("Smithy Language Server version: '${version}'")
 
 val stagingDirectory = layout.buildDirectory.dir("staging")
-val releaseChangelogFile = layout.buildDirectory.file("resources/RELEASE_CHANGELOG.md").get()
 val smithyVersion = project.property("smithyVersion") as String
 
 plugins {
@@ -106,24 +102,6 @@ tasks {
         }
     }
 
-    // Generate a changelog that only includes the changes for the latest version
-    // which JReleaser will add to the release notes of the GitHub release.
-    val createReleaseChangelog = register("createReleaseChangelog") {
-        dependsOn(processResources)
-
-        doLast {
-            val changelog = file("CHANGELOG.md").readText()
-            // Copy the text in between the first two version headers
-            val matcher = Pattern.compile("^## \\d+\\.\\d+\\.\\d+", Pattern.MULTILINE).matcher(changelog)
-            val getIndex = fun(): Int {
-                matcher.find()
-                return matcher.start()
-            }
-            val result = changelog.substring(getIndex(), getIndex()).trim()
-            releaseChangelogFile.asFile.writeText(result)
-        }
-    }
-
     classes {
         dependsOn(createProperties)
     }
@@ -136,9 +114,6 @@ tasks {
         dependsOn(publish, runtimeZip)
     }
 
-    jreleaserRelease {
-        dependsOn(createReleaseChangelog)
-    }
 }
 
 application {
@@ -263,11 +238,8 @@ runtime {
     }
 }
 
-// Clients such as the Smithy VS Code extension list versions from the GitHub releases feed, download
-// release assets directly, and cache each version after the first download. They rely on tags being
-// the bare version (e.g. 0.10.0, no "v" prefix), VERSION, checksums_sha256.txt, the zip names, and
-// bin/ and lib/ inside each zip. Once a release is published, don't delete or retag it, or replace,
-// rename, or delete its assets; publish fixes in a new version.
+// JReleaser only signs and deploys the Maven staging repository to Maven Central.
+// .github/workflows/release.yml runs it and creates the GitHub release.
 jreleaser {
     dryrun = false
 
@@ -278,79 +250,6 @@ jreleaser {
         license = "Apache-2.0"
         description = "Smithy Language Server - A Language Server Protocol implementation for the Smithy IDL."
         copyright = "2019"
-    }
-
-    release {
-        github {
-            overwrite = true
-            tagName = "{{projectVersion}}"
-            releaseName = "Smithy Language Server v{{{projectVersion}}}"
-
-            changelog {
-                external = releaseChangelogFile
-            }
-
-            commitAuthor {
-                name = "smithy-automation"
-                email = "github-smithy-automation@amazon.com"
-            }
-        }
-    }
-
-    files {
-        active = Active.ALWAYS
-
-        artifact {
-            // We'll include the VERSION file in the release artifacts so that the version can be easily
-            // retrieving by hitting the GitHub `releases/latest` url
-            path = file("VERSION")
-            extraProperties.put("skipSigning", true)
-        }
-    }
-
-    platform {
-        // These replacements are for the names of files that are released, *not* for names within this build config
-        replacements = mapOf(
-            "osx" to "darwin",
-            "aarch_64" to "aarch64",
-        )
-    }
-
-    distributions {
-        create("smithy-language-server") {
-            distributionType = DistributionType.JLINK
-            stereotype = Stereotype.CLI
-
-            artifact {
-                path = layout.buildDirectory.file("image/smithy-language-server-linux-x86_64.zip")
-                platform = "linux-x86_64"
-            }
-
-            artifact {
-                path = layout.buildDirectory.file("image/smithy-language-server-linux-aarch64.zip")
-                platform = "linux-aarch_64"
-            }
-
-            artifact {
-                path = layout.buildDirectory.file("image/smithy-language-server-darwin-x86_64.zip")
-                platform = "osx-x86_64"
-            }
-
-            artifact {
-                path = layout.buildDirectory.file("image/smithy-language-server-darwin-aarch64.zip")
-                platform = "osx-aarch_64"
-            }
-
-            artifact {
-                path = layout.buildDirectory.file("image/smithy-language-server-windows-x86_64.zip")
-                platform = "windows-x86_64"
-            }
-        }
-    }
-
-    checksum {
-        individual = true
-        files = false
     }
 
     signing {

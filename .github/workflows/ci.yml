@@ -1,10 +1,10 @@
 name: ci
 
+# Runs on pull requests. post-merge.yml calls this workflow on pushes to main.
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
@@ -48,7 +48,7 @@ jobs:
           retention-days: 14
 
   build-zips:
-    name: Build release zips
+    name: Build release artifacts
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -68,8 +68,8 @@ jobs:
         with:
           cache-provider: basic
 
-      - name: Build release zips
-        run: ./gradlew runtimeZip --no-daemon
+      - name: Build release zips and Maven staging repository
+        run: ./gradlew publish runtimeZip --no-daemon
 
       - name: Check release zip layout
         run: python3 .github/scripts/smoke_test.py layout build/image/smithy-language-server-*.zip
@@ -80,7 +80,15 @@ jobs:
           name: release-zips
           path: build/image/smithy-language-server-*.zip
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ github.event_name == 'pull_request' && 1 || 14 }}
+
+      - name: Upload Maven staging repository
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: maven-staging
+          path: build/staging
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'pull_request' && 1 || 14 }}
 
   smoke-test:
     name: Smoke test (${{ matrix.os }})
