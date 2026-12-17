@@ -531,7 +531,7 @@ public class SmithyLanguageServerTest {
                 .build());
         server.getState().lifecycleTasks().waitForAllTasks();
         // The reload cancels the rebuild's task, so wait for the rebuild itself
-        Thread.sleep(1000);
+        server.getState().lifecycleTasks().waitForAllRebuilds();
 
         assertThat(lastDiagnostics(client, uriB),
                 not(hasItem(diagnosticWithMessage(containsString("Model.UnresolvedTrait")))));
@@ -582,7 +582,7 @@ public class SmithyLanguageServerTest {
                 .build());
         server.getState().lifecycleTasks().waitForAllTasks();
         // The reload cancels the rebuild's task, so wait for the rebuild itself
-        Thread.sleep(1000);
+        server.getState().lifecycleTasks().waitForAllRebuilds();
 
         assertThat(lastDiagnostics(client, uri),
                 not(hasItem(diagnosticWithMessage(containsString("Model.UnresolvedTrait")))));

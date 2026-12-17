@@ -525,17 +525,18 @@ public class SmithyLanguageServer implements
                 // The rebuild waits for the user to stop typing. A later didChange or didSave of the
                 // file supersedes it, so it's skipped.
                 BooleanSupplier isSuperseded = state.lifecycleTasks().startRebuild(uri);
-                CompletableFuture<Void> future = CompletableFuture
+                CompletableFuture<Void> rebuild = CompletableFuture
                         .runAsync(rebuildTask(projectAndFile,
                                 () -> project.updateModelWithoutValidating(uri, isSuperseded)),
-                                CompletableFuture.delayedExecutor(DID_CHANGE_REBUILD_DELAY_MILLIS, MILLISECONDS))
-                        .thenRunAsync(() -> {
-                            if (!isSuperseded.getAsBoolean()) {
-                                publishFileDiagnostics(projectAndFile);
-                            }
-                        });
+                                CompletableFuture.delayedExecutor(DID_CHANGE_REBUILD_DELAY_MILLIS, MILLISECONDS));
+                CompletableFuture<Void> future = rebuild.thenRunAsync(() -> {
+                    if (!isSuperseded.getAsBoolean()) {
+                        publishFileDiagnostics(projectAndFile);
+                    }
+                });
 
                 state.lifecycleTasks().putTask(uri, future);
+                state.lifecycleTasks().putRebuild(uri, CompletableFuture.allOf(rebuild, future));
             }
             case BuildFile ignored -> {
                 CompletableFuture<Void> future = CompletableFuture

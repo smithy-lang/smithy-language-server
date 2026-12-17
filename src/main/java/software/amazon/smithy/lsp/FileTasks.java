@@ -7,6 +7,7 @@ package software.amazon.smithy.lsp;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -20,6 +21,7 @@ import java.util.function.BooleanSupplier;
 final class FileTasks {
     private final Map<String, CompletableFuture<Void>> tasks = new HashMap<>();
     private final Map<String, AtomicLong> rebuildVersions = new ConcurrentHashMap<>();
+    private final Map<String, CompletableFuture<Void>> rebuilds = new ConcurrentHashMap<>();
 
     CompletableFuture<Void> getTask(String uri) {
         return tasks.get(uri);
@@ -47,6 +49,17 @@ final class FileTasks {
         return () -> latest.get() != version;
     }
 
+    /**
+     * Tracks a delayed rebuild of the given file, which keeps running when its task is cancelled.
+     *
+     * @param uri The URI of the file being rebuilt
+     * @param rebuild The rebuild
+     */
+    void putRebuild(String uri, CompletableFuture<Void> rebuild) {
+        rebuilds.put(uri, rebuild);
+        rebuild.whenComplete((unused, e) -> rebuilds.remove(uri, rebuild));
+    }
+
     void putTask(String uri, CompletableFuture<Void> future) {
         tasks.put(uri, future);
     }
@@ -70,6 +83,18 @@ final class FileTasks {
         for (CompletableFuture<Void> task : tasks.values()) {
             if (!task.isDone()) {
                 task.get();
+            }
+        }
+    }
+
+    void waitForAllRebuilds() throws ExecutionException, InterruptedException {
+        for (CompletableFuture<Void> rebuild : rebuilds.values()) {
+            try {
+                rebuild.get();
+            } catch (ExecutionException e) {
+                if (!(e.getCause() instanceof CancellationException)) {
+                    throw e;
+                }
             }
         }
     }
