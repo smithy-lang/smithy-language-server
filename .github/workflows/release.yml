@@ -478,6 +478,14 @@ jobs:
           echo "::error::$VERSION did not appear on Maven Central within 4 hours. Check the deployment in the Central Portal."
           exit 1
 
+  summary:
+    name: Write release summary
+    needs: [build, verify, wait-central]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
       - name: Write job summary
         run: |
           {
