@@ -50,11 +50,13 @@ import org.eclipse.lsp4j.DidSaveTextDocumentParams;
 import org.eclipse.lsp4j.DocumentFormattingParams;
 import org.eclipse.lsp4j.DocumentSymbolParams;
 import org.eclipse.lsp4j.FileChangeType;
+import org.eclipse.lsp4j.FoldingRangeRequestParams;
 import org.eclipse.lsp4j.FormattingOptions;
 import org.eclipse.lsp4j.Hover;
 import org.eclipse.lsp4j.InitializeParams;
 import org.eclipse.lsp4j.InitializeResult;
 import org.eclipse.lsp4j.InitializedParams;
+import org.eclipse.lsp4j.InlayHintParams;
 import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.MessageParams;
 import org.eclipse.lsp4j.Position;
@@ -1167,6 +1169,55 @@ public class SmithyLanguageServerTest {
 
         assertManagedMatches(server, uri, Project.Type.NORMAL, workspace.getRoot());
         assertThat(server.getState().findManaged(uri).file().document().copyText(), equalTo("$"));
+    }
+
+    @Test
+    public void documentSymbolForUntrackedFileBeforeDidOpen() throws Exception {
+        TestWorkspace workspace = untrackedFileWorkspace();
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        var id = new TextDocumentIdentifier(workspace.getUri("main.smithy"));
+
+        var symbols = server.documentSymbol(new DocumentSymbolParams(id)).get();
+
+        assertThat(symbols, not(empty()));
+    }
+
+    @Test
+    public void foldingRangeForUntrackedFileBeforeDidOpen() throws Exception {
+        TestWorkspace workspace = untrackedFileWorkspace();
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        var id = new TextDocumentIdentifier(workspace.getUri("main.smithy"));
+
+        var foldingRanges = server.foldingRange(new FoldingRangeRequestParams(id)).get();
+
+        assertThat(foldingRanges, not(empty()));
+    }
+
+    @Test
+    public void inlayHintForUntrackedFileBeforeDidOpen() throws Exception {
+        TestWorkspace workspace = untrackedFileWorkspace();
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        var id = new TextDocumentIdentifier(workspace.getUri("main.smithy"));
+        var range = new Range(new Position(0, 0), new Position(7, 0));
+
+        var inlayHints = server.inlayHint(new InlayHintParams(id, range)).get();
+
+        assertThat(inlayHints, contains(LspMatchers.inlayHint("GetFooInput", new Position(3, 12))));
+    }
+
+    // A file that isn't in a project is only tracked once it's opened
+    private static TestWorkspace untrackedFileWorkspace() {
+        TestWorkspace workspace = TestWorkspace.emptyWithNoConfig("test");
+        workspace.addModel("main.smithy", safeString("""
+                $version: "2"
+                namespace com.foo
+                operation GetFoo {
+                    input := {
+                        id: String
+                    }
+                }
+                """));
+        return workspace;
     }
 
     @Test
