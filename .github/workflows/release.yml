@@ -112,10 +112,13 @@ jobs:
             echo "::error::VERSION must be a bare version like 1.2.3, got '$VERSION'"
             exit 1
           fi
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" > /dev/null 2>&1; then
+          if OUT=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" 2>&1); then
             echo "Tag $VERSION already exists, skipping release"
             echo "release=false" >> "$GITHUB_OUTPUT"
             exit 0
+          elif [[ "$OUT" != *"HTTP 404"* ]]; then
+            echo "::error::Couldn't check tag $VERSION: $OUT"
+            exit 1
           fi
           DRAFT=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$VERSION\") | .target_commitish")
           if [ -n "$DRAFT" ]; then

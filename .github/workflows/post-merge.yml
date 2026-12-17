@@ -35,12 +35,15 @@ jobs:
             echo "::error::VERSION must be a bare version like 1.2.3, got '$VERSION'"
             exit 1
           fi
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" > /dev/null 2>&1; then
+          if OUT=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" 2>&1); then
             echo "Tag $VERSION already exists, not starting a release"
             echo "release=false" >> "$GITHUB_OUTPUT"
-          else
+          elif [[ "$OUT" == *"HTTP 404"* ]]; then
             echo "$VERSION has no tag, starting a release"
             echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Couldn't check tag $VERSION: $OUT"
+            exit 1
           fi
 
       - name: Start release.yml
