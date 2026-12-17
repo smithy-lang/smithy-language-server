@@ -467,7 +467,7 @@ jobs:
           URL="https://repo1.maven.org/maven2/$MAVEN_PATH/$VERSION/smithy-language-server-$VERSION.pom"
           DEADLINE=$((SECONDS + 4 * 60 * 60))
           while (( SECONDS < DEADLINE )); do
-            STATUS=$(curl --max-time 30 -s -o /dev/null -w '%{http_code}' "$URL")
+            STATUS=$(curl --max-time 30 -s -o /dev/null -w '%{http_code}' "$URL" || true)
             if [ "$STATUS" = "200" ]; then
               echo "$URL returned 200"
               exit 0
