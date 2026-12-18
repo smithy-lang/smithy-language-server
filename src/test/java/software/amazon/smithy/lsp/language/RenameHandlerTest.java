@@ -154,6 +154,90 @@ public class RenameHandlerTest {
     }
 
     @Test
+    public void renamesApplyTargets() {
+        var twp = TextWithPositions.from("""
+                $version: "2"
+                namespace com.foo
+                
+                structure %Foo {
+                    bar: String
+                }
+                
+                apply %Foo @documentation("Foo")
+                
+                apply %Foo$bar @documentation("bar")
+                
+                apply com.foo#%Foo @deprecated
+                """);
+        var result = getEdits("Baz", twp);
+
+        assertHasEditsForAllPositions(result, twp);
+
+        assertAllEditsMake(result, """
+                $version: "2"
+                namespace com.foo
+                
+                structure Baz {
+                    bar: String
+                }
+                
+                apply Baz @documentation("Foo")
+                
+                apply Baz$bar @documentation("bar")
+                
+                apply com.foo#Baz @deprecated
+                """);
+    }
+
+    @Test
+    public void renamesApplyTargetsInOtherFiles() {
+        var twp1 = TextWithPositions.from("""
+                $version: "2"
+                namespace com.foo
+                
+                structure %Foo {
+                    bar: String
+                }
+                """);
+        var twp2 = TextWithPositions.from("""
+                $version: "2"
+                namespace com.bar
+                
+                use com.foo#%Foo
+                
+                apply %Foo @documentation("Foo")
+                
+                apply com.foo#%Foo$bar @documentation("bar")
+                """);
+        var result = getEdits("Baz", twp1, twp2);
+
+        assertHasEditsForAllPositions(result, twp1, twp2);
+
+        for (var workspaceEdit : result.edits) {
+            var edited0 = getEditedText(result.workspace, workspaceEdit, "model-0.smithy");
+            assertThat(edited0, stringEquals("""
+                    $version: "2"
+                    namespace com.foo
+                    
+                    structure Baz {
+                        bar: String
+                    }
+                    """));
+            var edited1 = getEditedText(result.workspace, workspaceEdit, "model-1.smithy");
+            assertThat(edited1, stringEquals("""
+                    $version: "2"
+                    namespace com.bar
+                    
+                    use com.foo#Baz
+                    
+                    apply Baz @documentation("Foo")
+                    
+                    apply com.foo#Baz$bar @documentation("bar")
+                    """));
+        }
+    }
+
+    @Test
     public void multiFileSameNamespace() {
         var twp1 = TextWithPositions.from("""
                 $version: "2"

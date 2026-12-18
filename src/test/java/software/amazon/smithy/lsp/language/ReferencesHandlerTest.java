@@ -256,6 +256,27 @@ public class ReferencesHandlerTest {
     }
 
     @Test
+    public void applyTargets() {
+        var twp = TextWithPositions.from("""
+                $version: "2"
+                namespace com.foo
+                
+                structure %Foo {
+                    bar: String
+                }
+                
+                apply %Foo @documentation("Foo")
+                
+                apply %Foo$bar @documentation("bar")
+                
+                apply com.foo#%Foo @deprecated
+                """);
+        var result = getLocations(twp);
+
+        assertHasAllLocations(result, twp.positions());
+    }
+
+    @Test
     public void unsupportedReferences() {
         var twp = TextWithPositions.from("""
                 $version: "2"
