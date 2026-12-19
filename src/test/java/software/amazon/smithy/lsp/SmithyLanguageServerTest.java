@@ -821,6 +821,100 @@ public class SmithyLanguageServerTest {
                 hasShapeWithId("com.foo#C"))));
     }
 
+    private static final String OPENED_BUILD_FILE = """
+            {
+                "version": "1.0",
+                "outputDirectory": "build",
+                "imports": [],
+                "sources": ["model/"]
+            }
+            """;
+
+    @Test
+    public void openingABuildFileWithUnsavedChanges() throws Exception {
+        // The imports were removed in the editor but not saved
+        assertHoverOnSourcesAfterOpening(OPENED_BUILD_FILE.replace("    \"imports\": [],\n", ""));
+    }
+
+    @Test
+    public void openingABuildFileWithOtherLineEndingsThanOnDisk() throws Exception {
+        assertHoverOnSourcesAfterOpening(OPENED_BUILD_FILE.replace("\n", "\r\n"));
+    }
+
+    @Test
+    public void closingABuildFileRevertsItsUnsavedChanges() throws Exception {
+        TestWorkspace workspace = workspaceWithBuildFileOnDisk(OPENED_BUILD_FILE);
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        String uri = workspace.getUri("smithy-build.json");
+        server.didOpen(RequestBuilders.didOpen()
+                .uri(uri)
+                .text(OPENED_BUILD_FILE.replace("\"build\"", "\"out\""))
+                .build());
+        server.didClose(RequestBuilders.didClose().uri(uri).build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        assertThat(server.getState().findProjectAndFile(uri).file().document().copyText(),
+                equalTo(OPENED_BUILD_FILE));
+    }
+
+    private static final String BUILD_FILE_WITHOUT_VERSION = OPENED_BUILD_FILE
+            .replace("    \"version\": \"1.0\",\n", "");
+
+    @Test
+    public void openingABuildFileWithUnsavedChangesValidatesThem() throws Exception {
+        TestWorkspace workspace = workspaceWithBuildFileOnDisk(OPENED_BUILD_FILE);
+        StubClient client = new StubClient();
+        SmithyLanguageServer server = initFromWorkspace(workspace, client);
+        String uri = workspace.getUri("smithy-build.json");
+        server.didOpen(RequestBuilders.didOpen().uri(uri).text(BUILD_FILE_WITHOUT_VERSION).build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        assertThat(lastDiagnostics(client, uri),
+                hasItem(diagnosticWithMessage(containsString("Missing expected member `version`"))));
+    }
+
+    @Test
+    public void closingABuildFileRemovesTheDiagnosticsOfItsUnsavedChanges() throws Exception {
+        TestWorkspace workspace = workspaceWithBuildFileOnDisk(OPENED_BUILD_FILE);
+        StubClient client = new StubClient();
+        SmithyLanguageServer server = initFromWorkspace(workspace, client);
+        String uri = workspace.getUri("smithy-build.json");
+        server.didOpen(RequestBuilders.didOpen().uri(uri).text(BUILD_FILE_WITHOUT_VERSION).build());
+        server.didClose(RequestBuilders.didClose().uri(uri).build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+        server.didOpen(RequestBuilders.didOpen().uri(uri).text(OPENED_BUILD_FILE).build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        assertThat(lastDiagnostics(client, uri),
+                not(hasItem(diagnosticWithMessage(containsString("Missing expected member `version`")))));
+    }
+
+    private static TestWorkspace workspaceWithBuildFileOnDisk(String onDisk) {
+        TestWorkspace workspace = TestWorkspace.emptyWithDirSource();
+        workspace.addModel("model/main.smithy", "$version: \"2\"\nnamespace com.foo\n");
+        workspace.addModel("smithy-build.json", onDisk);
+        return workspace;
+    }
+
+    // Opens smithy-build.json with OPENED_BUILD_FILE and hovers over the `sources` key
+    private static void assertHoverOnSourcesAfterOpening(String onDisk) throws Exception {
+        TestWorkspace workspace = workspaceWithBuildFileOnDisk(onDisk);
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        String uri = workspace.getUri("smithy-build.json");
+        server.didOpen(RequestBuilders.didOpen().uri(uri).text(OPENED_BUILD_FILE).build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        Hover hover = server.hover(RequestBuilders.positionRequest()
+                .uri(uri)
+                .line(4)
+                .character(6)
+                .buildHover())
+                .get();
+
+        assertThat(hover, notNullValue());
+        assertThat(hover.getContents().getRight().getValue(), containsString("source models"));
+    }
+
     // The diagnostics last sent to the client for uri
     private static List<Diagnostic> lastDiagnostics(StubClient client, String uri) {
         return client.diagnostics.stream()
