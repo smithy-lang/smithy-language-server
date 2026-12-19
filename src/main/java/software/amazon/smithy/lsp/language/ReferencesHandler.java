@@ -91,7 +91,13 @@ public record ReferencesHandler(Project project, IdlFile idlFile) {
             String uri = LspAdapter.toUri(fileReferences.idlFile().path());
 
             for (var ref : fileReferences.refs()) {
-                addLocation(locations, uri, fileReferences.idlFile().document().rangeOfValue(ref));
+                var range = fileReferences.idlFile().document().rangeOfValue(ref);
+                int dollarIdx = ref.stringValue().indexOf('$');
+                if (range != null && dollarIdx >= 0) {
+                    // The reference is to the root shape, so leave out the member.
+                    range.getEnd().setCharacter(range.getStart().getCharacter() + dollarIdx);
+                }
+                addLocation(locations, uri, range);
             }
 
             for (var use : fileReferences.useRefs()) {
