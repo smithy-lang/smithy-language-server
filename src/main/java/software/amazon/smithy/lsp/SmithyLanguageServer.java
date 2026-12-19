@@ -177,6 +177,7 @@ public class SmithyLanguageServer implements
     private ClientCapabilities clientCapabilities;
     private ServerOptions serverOptions;
     private String version;
+    private volatile boolean shutdownRequested = false;
 
     SmithyLanguageServer() {
     }
@@ -352,12 +353,14 @@ public class SmithyLanguageServer implements
     @Override
     public CompletableFuture<Object> shutdown() {
         // TODO: Cancel all in-progress requests
+        shutdownRequested = true;
         return completedFuture(new Object());
     }
 
     @Override
     public void exit() {
-        System.exit(0);
+        // The LSP spec asks for exit code 1 when the client never sent a shutdown request.
+        System.exit(shutdownRequested ? 0 : 1);
     }
 
     @Override
