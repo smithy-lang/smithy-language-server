@@ -98,6 +98,28 @@ public class MainTest {
         }
     }
 
+    @Test
+    public void exitsWithZeroAfterShutdown() throws Exception {
+        assertEquals(0, exitCodeAfter(initialize("null"), initialized(), shutdown(), exit()));
+    }
+
+    @Test
+    public void exitsWithOneWithoutShutdown() throws Exception {
+        assertEquals(1, exitCodeAfter(initialize("null"), initialized(), exit()));
+    }
+
+    private static int exitCodeAfter(String... messages) throws Exception {
+        Process process = startMain();
+        // Keep stdin open until the server exits, so the exit notification ends it and not EOF.
+        try (OutputStream stdin = process.getOutputStream()) {
+            writeMessages(stdin, List.of(messages));
+            assertTrue(process.waitFor(20, TimeUnit.SECONDS), "server did not exit after the exit notification");
+            return process.exitValue();
+        } finally {
+            process.destroyForcibly();
+        }
+    }
+
     private static Process startMain(String... args) throws IOException {
         return startMain(ProcessBuilder.Redirect.DISCARD, args);
     }
@@ -169,5 +191,15 @@ public class MainTest {
     private static String initialized() {
         return """
                 {"jsonrpc":"2.0","method":"initialized","params":{}}""";
+    }
+
+    private static String shutdown() {
+        return """
+                {"jsonrpc":"2.0","id":2,"method":"shutdown"}""";
+    }
+
+    private static String exit() {
+        return """
+                {"jsonrpc":"2.0","method":"exit"}""";
     }
 }
