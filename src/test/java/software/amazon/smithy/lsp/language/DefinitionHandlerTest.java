@@ -365,6 +365,19 @@ public class DefinitionHandlerTest {
         assertThat(result.locations, empty());
     }
 
+    @Test
+    public void commentBeforeFirstStatement() {
+        TextWithPositions text = TextWithPositions.from("""
+                // Copy%right Example Corp.
+                $version: "2"
+                namespace com.foo
+
+                structure Foo {}
+                """);
+        GetLocationsResult result = getLocations(text);
+        assertThat(result.locations, empty());
+    }
+
     private static void assertIsShapeDef(
             GetLocationsResult result,
             Location location,

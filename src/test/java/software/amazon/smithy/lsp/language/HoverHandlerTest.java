@@ -394,6 +394,30 @@ public class HoverHandlerTest {
         assertThat(hovers, contains("", ""));
     }
 
+    @Test
+    public void commentBeforeFirstStatement() {
+        String text = safeString("""
+                // Copyright Example Corp.
+                $version: "2"
+                namespace example
+
+                structure Foo {}
+                """);
+        List<String> hovers = getHovers(text, new Position(0, 5));
+
+        assertThat(hovers, contains(""));
+    }
+
+    @Test
+    public void commentOnlyFile() {
+        String text = safeString("""
+                // TODO: add shapes
+                """);
+        List<String> hovers = getHovers(text, new Position(0, 5));
+
+        assertThat(hovers, contains(""));
+    }
+
     private static List<String> getHovers(TextWithPositions text) {
         return getHovers(text.text(), text.positions());
     }

@@ -631,6 +631,30 @@ public class CompletionHandlerTest {
     }
 
     @Test
+    public void commentBeforeFirstStatement() {
+        TextWithPositions text = TextWithPositions.from("""
+                %// Copyright Example Corp.
+                $version: "2"
+                namespace com.foo
+
+                structure Foo {}
+                """);
+        List<String> comps = getCompLabels(text);
+
+        assertThat(comps, empty());
+    }
+
+    @Test
+    public void blankFile() {
+        TextWithPositions text = TextWithPositions.from("""
+                %
+                """);
+        List<String> comps = getCompLabels(text);
+
+        assertThat(comps, empty());
+    }
+
+    @Test
     public void recursiveTraitDef() {
         TextWithPositions text = TextWithPositions.from("""
                 $version: "2"

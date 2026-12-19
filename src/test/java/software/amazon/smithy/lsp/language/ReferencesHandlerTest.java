@@ -317,6 +317,19 @@ public class ReferencesHandlerTest {
         }
     }
 
+    @Test
+    public void commentBeforeFirstStatement() {
+        var twp = TextWithPositions.from("""
+                // Copy%right Example Corp.
+                $version: "2"
+                namespace com.foo
+
+                structure Foo {}
+                """);
+
+        assertThat(() -> getLocations(twp), throwsWithMessage(containsString("not supported")));
+    }
+
     private static void assertHasAllLocations(GetLocationsResult result, Position... positions) {
         String uri = result.workspace.getUri("main.smithy");
         List<Matcher<? super Location>> matchers = new ArrayList<>();
