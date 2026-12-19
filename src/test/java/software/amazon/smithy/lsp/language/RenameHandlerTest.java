@@ -1031,6 +1031,19 @@ public class RenameHandlerTest {
         assertThat(() -> getEdits("Bar", twp), throwsWithMessage(containsString("jar")));
     }
 
+    @Test
+    public void commentBeforeFirstStatement() {
+        var twp = TextWithPositions.from("""
+                // Copy%right Example Corp.
+                $version: "2"
+                namespace com.foo
+
+                structure Foo {}
+                """);
+
+        assertThat(() -> getEdits("Bar", twp), throwsWithMessage(containsString("not supported")));
+    }
+
     private static void assertHasEditsForAllPositions(GetEditsResult result, TextWithPositions... twps) {
         int sum = 0;
         for (TextWithPositions twp : twps) {
