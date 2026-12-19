@@ -129,8 +129,9 @@ public record RenameHandler(Project project, IdlFile idlFile) {
 
                 var referenceId = ref.stringValue();
                 var renamedId = conflictingId;
-                if (referenceId.contains("$")) {
-                    renamedId = conflictingId + "$" + referenceId.split("\\$")[1];
+                int dollarIdx = referenceId.indexOf('$');
+                if (dollarIdx >= 0) {
+                    renamedId = conflictingId + referenceId.substring(dollarIdx);
                 }
 
                 add(uri, range, renamedId);

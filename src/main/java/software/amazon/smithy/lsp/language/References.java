@@ -198,11 +198,6 @@ final class References {
                 .ifPresent(memberTarget -> nodeMemberWalker.walk(nodeMemberDef.value(), memberTarget));
     }
 
-    private boolean startsWithId(Shape s) {
-        return s.getId().getNamespace().equals(shape.getId().getNamespace())
-               && s.getId().getName().equals(shape.getId().getName());
-    }
-
     private void addShapeReference(Syntax.Node.Str token) {
         if (findShape(token.stringValue())
                 .filter(s -> s.getId().equals(shape.getId()))
@@ -237,8 +232,11 @@ final class References {
     }
 
     private void addIdRef(Syntax.Node.Str id) {
-        if (findShape(id.stringValue())
-                .filter(this::startsWithId)
+        String value = id.stringValue();
+        int memberIdx = value.indexOf('$');
+        String shapeId = memberIdx >= 0 ? value.substring(0, memberIdx) : value;
+        if (findShape(shapeId)
+                .filter(s -> s.getId().equals(shape.getId()))
                 .isPresent()) {
             pendingRefs.add(id);
         }
