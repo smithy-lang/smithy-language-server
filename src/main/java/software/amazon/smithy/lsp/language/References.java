@@ -171,6 +171,10 @@ final class References {
 
             case Syntax.Statement.NodeMemberDef nodeMemberDef -> collectNodeMember(nodeMemberDef);
 
+            // An apply statement can target the shape or one of its members (Foo$bar),
+            // so it is matched the same way as an idRef.
+            case Syntax.Statement.Apply apply -> addIdRef(apply.id());
+
             default -> {
             }
         }

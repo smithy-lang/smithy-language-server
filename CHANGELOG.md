@@ -1,5 +1,11 @@
 # Smithy Language Server Changelog
 
+## next
+
+### Bug fixes
+
+* Fixed Find References and Rename skipping `apply` statements that target the shape or one of its members ([#343](https://github.com/smithy-lang/smithy-language-server/pull/343))
+
 ## 0.11.1 (2026-12-18)
 
 ### Features
