@@ -179,6 +179,36 @@ public class ReferencesHandlerTest {
     }
 
     @Test
+    public void rootShapeReferencesIncludeIdsWithMissingMembers() {
+        var twp = TextWithPositions.from("""
+                $version: "2"
+                namespace com.foo
+                
+                @trait
+                structure myTrait {
+                    @idRef
+                    ref: String
+                }
+                
+                @myTrait(ref: %Foo$foo)
+                structure A {}
+                
+                @myTrait(ref: %Foo$baz)
+                structure B {}
+                
+                @myTrait(ref: com.foo#%Foo$baz)
+                structure C {}
+                
+                structure %Foo {
+                    foo: String
+                }
+                """);
+        var result = getLocations(twp);
+
+        assertHasAllLocations(result, twp.positions());
+    }
+
+    @Test
     public void inlineIoReferences() {
         // No refs on the actual inline shape def. It isn't named in the text, so
         // don't consider it a ref.
