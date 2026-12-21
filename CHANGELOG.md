@@ -9,6 +9,7 @@
 * Fixed Find References and Rename skipping `@idRef` values that name a member the shape doesn't have, like `Foo$baz` ([#346](https://github.com/smithy-lang/smithy-language-server/pull/346))
 * Fixed hover, definition, references, rename, and completion requests failing with an internal error before the first statement of a file, like in a license header comment or in a file with only comments ([#339](https://github.com/smithy-lang/smithy-language-server/pull/339))
 * Fixed the server exiting with code 0 when the client sends `exit` without a `shutdown` request first. It now exits with code 1, as the LSP spec requires ([#348](https://github.com/smithy-lang/smithy-language-server/pull/348))
+* Fixed diagnostics not updating after a change to a Smithy file when, within 200 ms, another project's build file changes, a new project's build file is created, or a workspace folder is added ([#351](https://github.com/smithy-lang/smithy-language-server/pull/351))
 
 ## 0.11.1 (2026-12-18)
 

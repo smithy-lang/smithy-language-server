@@ -195,21 +195,20 @@ public final class ServerState implements ManagedFiles {
 
     List<Exception> tryInitProject(Path root) {
         LOGGER.finest("Initializing project at " + root);
-        lifecycleTasks.cancelAllTasks();
-
         String projectName = root.toString();
         Project oldProject = projects.get(projectName);
         try {
             Project updatedProject = ProjectLoader.load(root, this);
 
-            // The reload has the current text of open files, so pending rebuilds of the old
-            // project are superseded. Otherwise, they could send its diagnostics after the
-            // reload's.
-            if (oldProject != null) {
-                for (String uri : managedUris) {
-                    if (oldProject.getProjectFile(uri) != null) {
-                        lifecycleTasks.startRebuild(uri);
-                    }
+            // The reload has the current text of open files, so pending tasks and rebuilds of
+            // the files it loaded, or that were in the old project, are superseded. Otherwise,
+            // they could send diagnostics of the project they started in after the reload's.
+            // Files in other projects keep their pending tasks.
+            for (String uri : managedUris) {
+                if ((oldProject != null && oldProject.getProjectFile(uri) != null)
+                        || updatedProject.getProjectFile(uri) != null) {
+                    lifecycleTasks.cancelTask(uri);
+                    lifecycleTasks.startRebuild(uri);
                 }
             }
 
