@@ -154,6 +154,111 @@ public class RenameHandlerTest {
     }
 
     @Test
+    public void renamesRootShapeIdsWithMissingMember() {
+        var twp = TextWithPositions.from("""
+                $version: "2"
+                namespace com.foo
+                
+                @trait
+                structure myTrait {
+                    @idRef
+                    ref: String
+                }
+                
+                @myTrait(ref: %Foo$baz)
+                structure A {}
+                
+                @myTrait(ref: %com.foo#Foo$baz)
+                structure B {}
+                
+                structure %Foo {
+                    foo: String
+                }
+                """);
+        var result = getEdits("Bar", twp);
+
+        assertHasEditsForAllPositions(result, twp);
+
+        assertAllEditsMake(result, """
+                $version: "2"
+                namespace com.foo
+                
+                @trait
+                structure myTrait {
+                    @idRef
+                    ref: String
+                }
+                
+                @myTrait(ref: Bar$baz)
+                structure A {}
+                
+                @myTrait(ref: com.foo#Bar$baz)
+                structure B {}
+                
+                structure Bar {
+                    foo: String
+                }
+                """);
+    }
+
+    @Test
+    public void renamesIdsWithMissingOrEmptyMemberInConflictingFile() {
+        var twp1 = TextWithPositions.from("""
+                $version: "2"
+                namespace com.foo
+                
+                @trait
+                structure myTrait {
+                    @idRef
+                    ref: String
+                }
+                
+                structure %Foo {
+                    foo: String
+                }
+                """);
+        var twp2 = TextWithPositions.from("""
+                $version: "2"
+                namespace com.bar
+                
+                use com.foo#myTrait
+                use com.foo#Foo
+                use com.baz#Bar
+                
+                @myTrait(ref: Foo$)
+                structure A {}
+                
+                @myTrait(ref: Foo$baz)
+                structure B {}
+                """);
+        var twp3 = TextWithPositions.from("""
+                $version: "2"
+                namespace com.baz
+                
+                structure Bar {}
+                """);
+        var result = getEdits("Bar", twp1, twp2, twp3);
+
+        for (var workspaceEdit : result.edits) {
+            var edit1 = getEditedText(result.workspace, workspaceEdit, "model-1.smithy");
+            assertThat(edit1, stringEquals("""
+                    $version: "2"
+                    namespace com.bar
+                    
+                    use com.foo#myTrait
+                    
+                    use com.baz#Bar
+                    
+                    @myTrait(ref: com.foo#Bar$)
+                    structure A {}
+                    
+                    @myTrait(ref: com.foo#Bar$baz)
+                    structure B {}
+                    """));
+        }
+    }
+
+    @Test
     public void renamesApplyTargets() {
         var twp = TextWithPositions.from("""
                 $version: "2"
