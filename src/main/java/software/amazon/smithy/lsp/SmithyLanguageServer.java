@@ -543,7 +543,7 @@ public class SmithyLanguageServer implements
             case BuildFile ignored -> {
                 CompletableFuture<Void> future = CompletableFuture
                         .runAsync(project::validateConfig)
-                        .thenRunAsync(() -> sendFileDiagnostics(projectAndFile));
+                        .thenRunAsync(() -> publishFileDiagnostics(projectAndFile));
 
                 state.lifecycleTasks().putTask(uri, future);
             }
@@ -558,19 +558,25 @@ public class SmithyLanguageServer implements
 
         state.lifecycleTasks().cancelTask(uri);
 
-        // A Smithy file in a project has the parse and model of its current text, which is the file
-        // on disk if it wasn't open. If it's opened with other text, like unsaved changes or other
-        // line endings, it needs to be reparsed, and the model rebuilt and validated.
+        // A file in a project has the parse, and model or config, of its current text, which is the
+        // file on disk if it wasn't open. If it's opened with other text, like unsaved changes or
+        // other line endings, it needs to be reparsed, and the model rebuilt or the config validated.
         String text = params.getTextDocument().getText();
         ProjectAndFile current = state.findProjectAndFile(uri);
         boolean textChanged = current != null
-                && current.file() instanceof SmithyFile
                 && !current.file().document().copyText().equals(text);
 
         ProjectAndFile projectAndFile = state.open(uri, text);
 
         if (textChanged) {
             projectAndFile.file().reparse();
+            if (projectAndFile.file() instanceof BuildFile) {
+                CompletableFuture<Void> future = CompletableFuture
+                        .runAsync(projectAndFile.project()::validateConfig)
+                        .thenRunAsync(() -> publishFileDiagnostics(projectAndFile));
+                state.lifecycleTasks().putTask(uri, future);
+                return;
+            }
             if (!this.serverOptions.getOnlyReloadOnSave()) {
                 Project project = projectAndFile.project();
                 BooleanSupplier isSuperseded = state.lifecycleTasks().startRebuild(uri);
@@ -596,6 +602,10 @@ public class SmithyLanguageServer implements
             // load them again and fail
             state.lifecycleTasks().cancelTask(uri);
             Project project = reverted.project();
+            if (reverted.file() instanceof BuildFile) {
+                state.lifecycleTasks().putTask(uri, CompletableFuture.runAsync(project::validateConfig));
+                return;
+            }
             BooleanSupplier isSuperseded = state.lifecycleTasks().startRebuild(uri);
             state.lifecycleTasks().putTask(uri, rebuildProject(reverted,
                     () -> project.updateAndValidateModel(uri, isSuperseded)));
