@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.Position;
+import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.ReferenceParams;
 import org.hamcrest.Matcher;
 import org.junit.jupiter.api.Test;
@@ -206,6 +207,50 @@ public class ReferencesHandlerTest {
         var result = getLocations(twp);
 
         assertHasAllLocations(result, twp.positions());
+    }
+
+    @Test
+    public void memberIdReferenceRangesExcludeMember() {
+        // Each pair of markers is the start and end of an expected range.
+        var twp = TextWithPositions.from("""
+                $version: "2"
+                namespace com.foo
+                
+                @trait
+                structure myTrait {
+                    @idRef
+                    ref: String
+                }
+                
+                @myTrait(ref: %Foo%$bar)
+                structure %Foo% {
+                    bar: String
+                }
+                
+                @myTrait(ref: "%com.foo#Foo%$bar")
+                string Baz
+                
+                apply %Foo%$bar @documentation("bar")
+                """);
+        var positions = twp.positions();
+        List<Range> expected = new ArrayList<>();
+        for (int i = 0; i < positions.length; i += 2) {
+            expected.add(new Range(positions[i], positions[i + 1]));
+        }
+
+        TestWorkspace workspace = TestWorkspace.singleModel(twp.text());
+        Project project = ProjectTest.load(workspace.getRoot());
+        String uri = workspace.getUri("main.smithy");
+        IdlFile idlFile = (IdlFile) project.getProjectFile(uri);
+        ReferenceParams params = RequestBuilders.positionRequest()
+                .uri(uri)
+                .position(positions[2])
+                .buildReference();
+        var ranges = new ReferencesHandler(project, idlFile).handle(params).stream()
+                .map(Location::getRange)
+                .toList();
+
+        assertThat(ranges, containsInAnyOrder(expected.toArray()));
     }
 
     @Test
