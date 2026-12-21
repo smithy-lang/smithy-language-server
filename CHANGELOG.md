@@ -7,6 +7,7 @@
 * Fixed hover and completion in a build file finding the wrong key after opening it with text that differs from the file on disk, and closing a build file not discarding its unsaved changes ([#338](https://github.com/smithy-lang/smithy-language-server/pull/338))
 * Fixed Find References and Rename skipping `apply` statements that target the shape or one of its members ([#343](https://github.com/smithy-lang/smithy-language-server/pull/343))
 * Fixed hover, definition, references, rename, and completion requests failing with an internal error before the first statement of a file, like in a license header comment or in a file with only comments ([#339](https://github.com/smithy-lang/smithy-language-server/pull/339))
+* Fixed the server exiting with code 0 when the client sends `exit` without a `shutdown` request first. It now exits with code 1, as the LSP spec requires ([#348](https://github.com/smithy-lang/smithy-language-server/pull/348))
 
 ## 0.11.1 (2026-12-18)
 
