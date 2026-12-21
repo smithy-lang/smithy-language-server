@@ -72,13 +72,6 @@ final class FileTasks {
         }
     }
 
-    void cancelAllTasks() {
-        for (CompletableFuture<Void> task : tasks.values()) {
-            task.cancel(true);
-        }
-        tasks.clear();
-    }
-
     void waitForAllTasks() throws ExecutionException, InterruptedException {
         for (CompletableFuture<Void> task : tasks.values()) {
             if (!task.isDone()) {

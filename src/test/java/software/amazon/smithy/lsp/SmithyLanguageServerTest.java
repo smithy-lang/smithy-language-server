@@ -2272,6 +2272,171 @@ public class SmithyLanguageServerTest {
     }
 
     @Test
+    public void publishesDiagnosticsOfEditWhenOtherProjectBuildFileChanges() throws Exception {
+        assertPublishesDiagnosticsOfEditWhenOtherProjectReloads((server, workspaceBar) -> {
+            server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                    .event(workspaceBar.getUri("smithy-build.json"), FileChangeType.Changed)
+                    .build());
+        });
+    }
+
+    @Test
+    public void publishesDiagnosticsOfEditWhenOtherProjectBuildFileIsSaved() throws Exception {
+        assertPublishesDiagnosticsOfEditWhenOtherProjectReloads((server, workspaceBar) -> {
+            String buildFileUri = workspaceBar.getUri("smithy-build.json");
+            server.didOpen(RequestBuilders.didOpen()
+                    .uri(buildFileUri)
+                    .text(Files.readString(workspaceBar.getRoot().resolve("smithy-build.json")))
+                    .build());
+            server.didSave(RequestBuilders.didSave()
+                    .uri(buildFileUri)
+                    .build());
+        });
+    }
+
+    @Test
+    public void publishesDiagnosticsOfEditWhenProjectIsCreated() throws Exception {
+        assertPublishesDiagnosticsOfEditWhenOtherProjectReloads((server, workspaceBar) -> {
+            Path buildFile = workspaceBar.getRoot().resolve("baz/smithy-build.json");
+            Files.createDirectories(buildFile.getParent());
+            Files.writeString(buildFile, "{\"version\": \"1.0\"}");
+            server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                    .event(buildFile.toUri().toString(), FileChangeType.Created)
+                    .build());
+        });
+    }
+
+    @Test
+    public void publishesDiagnosticsOfEditWhenWorkspaceFolderIsAdded() throws Exception {
+        TestWorkspace workspaceBaz = TestWorkspace.emptyWithDirSource();
+        assertPublishesDiagnosticsOfEditWhenOtherProjectReloads((server, workspaceBar) -> {
+            server.didChangeWorkspaceFolders(RequestBuilders.didChangeWorkspaceFolders()
+                    .added(workspaceBaz.getRoot().toUri().toString(), workspaceBaz.getName())
+                    .build());
+        });
+    }
+
+    @Test
+    public void editOfDetachedFileDoesNotPublishDiagnosticsAfterItJoinsProject() throws Exception {
+        TestWorkspace workspace = TestWorkspace.emptyWithNoConfig("test");
+        String fooModel = """
+                $version: "2"
+                namespace com.foo
+                structure Foo {}
+                """;
+        workspace.addModel("foo.smithy", fooModel);
+        StubClient client = new StubClient();
+        SmithyLanguageServer server = new SmithyLanguageServer();
+        server.connect(client);
+        server.initialize(RequestBuilders.initialize()
+                .workspaceFolder(workspace.getRoot().toUri().toString(), workspace.getName())
+                .build()).get();
+        String uri = workspace.getUri("foo.smithy");
+        server.didOpen(RequestBuilders.didOpen().uri(uri).text(fooModel).build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        server.didChange(RequestBuilders.didChange()
+                .uri(uri)
+                .text(fooModel.replace("structure Foo {}", "structure Foo { bar: String }"))
+                .build());
+        workspace.addModel("smithy-build.json", """
+                {"version": "1.0", "sources": ["foo.smithy"]}""");
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(workspace.getUri("smithy-build.json"), FileChangeType.Created)
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+        server.getState().lifecycleTasks().waitForAllRebuilds();
+
+        assertManagedMatches(server, uri, Project.Type.NORMAL, workspace.getRoot());
+        assertThat(lastDiagnostics(client, uri), not(hasItem(diagnosticWithMessage(containsString("attached")))));
+    }
+
+    @Test
+    public void editOfDetachedFileDoesNotPublishDiagnosticsAfterUnrelatedReloadAndJoiningProject()
+            throws Exception {
+        TestWorkspace workspace = TestWorkspace.emptyWithNoConfig("test");
+        TestWorkspace workspaceBar = TestWorkspace.builder()
+                .withRoot(workspace.getRoot())
+                .withPath("bar")
+                .withSourceFile("bar.smithy", "")
+                .build();
+        String fooModel = """
+                $version: "2"
+                namespace com.foo
+                structure Foo {}
+                """;
+        workspace.addModel("foo.smithy", fooModel);
+        StubClient client = new StubClient();
+        SmithyLanguageServer server = new SmithyLanguageServer();
+        server.connect(client);
+        server.initialize(RequestBuilders.initialize()
+                .workspaceFolder(workspace.getRoot().toUri().toString(), workspace.getName())
+                .build()).get();
+        String uri = workspace.getUri("foo.smithy");
+        server.didOpen(RequestBuilders.didOpen().uri(uri).text(fooModel).build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        server.didChange(RequestBuilders.didChange()
+                .uri(uri)
+                .text(fooModel.replace("structure Foo {}", "structure Foo { bar: String }"))
+                .build());
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(workspaceBar.getUri("smithy-build.json"), FileChangeType.Changed)
+                .build());
+        workspace.addModel("smithy-build.json", """
+                {"version": "1.0", "sources": ["foo.smithy"]}""");
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(workspace.getUri("smithy-build.json"), FileChangeType.Created)
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+        server.getState().lifecycleTasks().waitForAllRebuilds();
+
+        assertManagedMatches(server, uri, Project.Type.NORMAL, workspace.getRoot());
+        assertThat(lastDiagnostics(client, uri), not(hasItem(diagnosticWithMessage(containsString("attached")))));
+    }
+
+    private interface OtherProjectReload {
+        void reload(SmithyLanguageServer server, TestWorkspace workspaceBar) throws Exception;
+    }
+
+    private static void assertPublishesDiagnosticsOfEditWhenOtherProjectReloads(OtherProjectReload reload)
+            throws Exception {
+        String fooModel = """
+                $version: "2"
+                namespace com.foo
+                structure Foo {}
+                """;
+        TestWorkspace workspaceFoo = TestWorkspace.builder()
+                .withPath("foo")
+                .withSourceFile("main.smithy", fooModel)
+                .build();
+        TestWorkspace workspaceBar = TestWorkspace.builder()
+                .withPath("bar")
+                .withSourceFile("main.smithy", "")
+                .build();
+        StubClient client = new StubClient();
+        SmithyLanguageServer server = new SmithyLanguageServer();
+        server.connect(client);
+        server.initialize(RequestBuilders.initialize()
+                .workspaceFolder(workspaceFoo.getRoot().toUri().toString(), workspaceFoo.getName())
+                .workspaceFolder(workspaceBar.getRoot().toUri().toString(), workspaceBar.getName())
+                .build()).get();
+        String uri = workspaceFoo.getUri("main.smithy");
+        server.didOpen(RequestBuilders.didOpen().uri(uri).text(fooModel).build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        server.didChange(RequestBuilders.didChange()
+                .uri(uri)
+                .text(fooModel.replace("structure Foo {}", "structure Foo {"))
+                .build());
+        reload.reload(server, workspaceBar);
+        server.getState().lifecycleTasks().waitForAllTasks();
+        server.getState().lifecycleTasks().waitForAllRebuilds();
+
+        assertThat(lastDiagnostics(client, uri), hasItem(diagnosticWithMessage(containsString("Syntax error"))));
+    }
+
+    @Test
     public void addingWorkspaceFolder() throws Exception {
         String fooModel = """
                         $version: "2"
