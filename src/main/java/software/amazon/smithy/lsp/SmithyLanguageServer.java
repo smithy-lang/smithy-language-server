@@ -177,7 +177,7 @@ public class SmithyLanguageServer implements
     private ClientCapabilities clientCapabilities;
     private ServerOptions serverOptions;
     private String version;
-    private volatile boolean shutdownRequested = false;
+    private volatile boolean shutdownRequested;
 
     SmithyLanguageServer() {
     }
