@@ -817,8 +817,10 @@ public class SmithyLanguageServer implements
 
     @Override
     public CompletableFuture<List<Either<Command, CodeAction>>> codeAction(CodeActionParams params) {
+        ProjectAndFile projectAndFile = state.findProjectAndFile(params.getTextDocument().getUri());
+        ProjectFile file = projectAndFile == null ? null : projectAndFile.file();
         List<Either<Command, CodeAction>> versionCodeActions =
-                SmithyCodeActions.versionCodeActions(params).stream()
+                SmithyCodeActions.versionCodeActions(params, file).stream()
                         .map(Either::<Command, CodeAction>forRight)
                         .collect(Collectors.toList());
         return completedFuture(versionCodeActions);
