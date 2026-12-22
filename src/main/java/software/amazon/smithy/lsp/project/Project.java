@@ -15,6 +15,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.logging.Level;
@@ -77,7 +78,9 @@ public final class Project {
         this.root = root;
         this.config = config;
         this.buildFiles = buildFiles;
-        this.smithyFiles = smithyFiles;
+        // Reads happen off the dispatch thread (for example references and completion),
+        // so use a concurrent map to avoid ConcurrentModificationException during rebuilds.
+        this.smithyFiles = new ConcurrentHashMap<>(smithyFiles);
         this.assemblerFactory = assemblerFactory;
         this.type = type;
         this.modelResult = modelResult;

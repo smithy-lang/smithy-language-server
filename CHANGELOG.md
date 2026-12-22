@@ -5,6 +5,7 @@
 ### Bug fixes
 
 * Fixed the project not reloading when a build file, like `smithy-build.json`, changes outside the editor, for example after `git checkout` or `git pull` ([#354](https://github.com/smithy-lang/smithy-language-server/pull/354))
+* Fixed Find References and Rename sometimes failing with an internal error when a Smithy file is created or deleted while the request runs ([#357](https://github.com/smithy-lang/smithy-language-server/pull/357))
 
 ## 0.11.2 (2026-12-22)
 
