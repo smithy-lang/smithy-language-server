@@ -1,5 +1,11 @@
 # Smithy Language Server Changelog
 
+## next
+
+### Bug fixes
+
+* Fixed the project not reloading when a build file, like `smithy-build.json`, changes outside the editor, for example after `git checkout` or `git pull` ([#354](https://github.com/smithy-lang/smithy-language-server/pull/354))
+
 ## 0.11.2 (2026-12-22)
 
 ### Bug fixes

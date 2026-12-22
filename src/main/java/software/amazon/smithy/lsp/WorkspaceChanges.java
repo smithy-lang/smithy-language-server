@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import org.eclipse.lsp4j.FileChangeType;
 import org.eclipse.lsp4j.FileEvent;
+import software.amazon.smithy.lsp.project.BuildFile;
 import software.amazon.smithy.lsp.project.Project;
 import software.amazon.smithy.lsp.project.ProjectChange;
 import software.amazon.smithy.lsp.protocol.LspAdapter;
@@ -70,6 +71,13 @@ final class WorkspaceChanges {
                 addSmithyFileChange(event.getType(), changedUri, projectFileMatcher.projectName());
                 return;
             } else if (projectFileMatcher.buildFileMatcher().matches(changedPath)) {
+                // The project already has the text on disk, for example because didSave
+                // reloaded it, so a reload isn't needed
+                if (event.getType() == FileChangeType.Changed
+                        && projectFileMatcher.project().getProjectFile(changedUri) instanceof BuildFile buildFile
+                        && buildFile.isUnchangedOnDisk()) {
+                    return;
+                }
                 addBuildFileChange(changedUri, projectFileMatcher.projectName());
                 return;
             }
@@ -106,14 +114,19 @@ final class WorkspaceChanges {
         projectChange.changedBuildFileUris().add(changedUri);
     }
 
-    private record ProjectFileMatcher(String projectName, PathMatcher smithyFileMatcher, PathMatcher buildFileMatcher) {
+    private record ProjectFileMatcher(
+            String projectName,
+            PathMatcher smithyFileMatcher,
+            PathMatcher buildFileMatcher,
+            Project project
+    ) {
     }
 
     private static ProjectFileMatcher createProjectFileMatcher(String projectName, Project project) {
         PathMatcher smithyFileMatcher = FilePatterns.getSmithyFilesPathMatcher(project);
 
         PathMatcher buildFileMatcher = FilePatterns.getProjectBuildFilesPathMatcher(project);
-        return new ProjectFileMatcher(projectName, smithyFileMatcher, buildFileMatcher);
+        return new ProjectFileMatcher(projectName, smithyFileMatcher, buildFileMatcher, project);
     }
 }
 
