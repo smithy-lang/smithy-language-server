@@ -1,6 +1,6 @@
 # Smithy Language Server Changelog
 
-## next
+## 0.11.2 (2026-12-21)
 
 ### Bug fixes
 
