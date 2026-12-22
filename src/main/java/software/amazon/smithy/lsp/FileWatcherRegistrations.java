@@ -34,6 +34,7 @@ import software.amazon.smithy.lsp.project.Project;
  */
 final class FileWatcherRegistrations {
     private static final Integer WATCH_FILE_KIND = WatchKind.Delete | WatchKind.Create;
+    private static final Integer WATCH_BUILD_FILE_KIND = WatchKind.Delete | WatchKind.Create | WatchKind.Change;
     private static final String WATCH_BUILD_FILES_ID = "WatchSmithyBuildFiles";
     private static final String WATCH_SMITHY_FILES_ID = "WatchSmithyFiles";
     private static final String WATCH_FILES_METHOD = "workspace/didChangeWatchedFiles";
@@ -76,7 +77,7 @@ final class FileWatcherRegistrations {
 
     /**
      * Creates registrations to tell the client to watch for any build file
-     * creations or deletions, across all workspaces.
+     * creations, changes, or deletions, across all workspaces.
      *
      * @param workspaceRoots The roots of the workspaces to get registrations for
      * @return The registrations to watch for build file changes across all workspaces
@@ -84,7 +85,7 @@ final class FileWatcherRegistrations {
     static List<Registration> getBuildFileWatcherRegistrations(Collection<Path> workspaceRoots) {
         List<FileSystemWatcher> watchers = workspaceRoots.stream()
                 .map(FilePatterns::getWorkspaceBuildFilesWatchPattern)
-                .map(pattern -> new FileSystemWatcher(Either.forLeft(pattern), WATCH_FILE_KIND))
+                .map(pattern -> new FileSystemWatcher(Either.forLeft(pattern), WATCH_BUILD_FILE_KIND))
                 .toList();
 
         return Collections.singletonList(new Registration(

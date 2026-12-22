@@ -5,9 +5,11 @@
 
 package software.amazon.smithy.lsp.project;
 
+import java.io.UncheckedIOException;
 import java.util.concurrent.locks.ReentrantLock;
 import software.amazon.smithy.lsp.document.Document;
 import software.amazon.smithy.lsp.syntax.Syntax;
+import software.amazon.smithy.utils.IoUtils;
 
 /**
  * The language server's representation of a smithy-build.json
@@ -17,6 +19,8 @@ public final class BuildFile implements ProjectFile {
     private final String path;
     private final Document document;
     private final BuildFileType type;
+    // The text the project was loaded with, which edits to the document don't change
+    private final String loadedText;
     private final ReentrantLock parseLock = new ReentrantLock();
     private Syntax.NodeParseResult parseResult;
 
@@ -29,6 +33,7 @@ public final class BuildFile implements ProjectFile {
         this.path = path;
         this.document = document;
         this.type = type;
+        this.loadedText = document.copyText();
         this.parseResult = parseResult;
     }
 
@@ -64,6 +69,17 @@ public final class BuildFile implements ProjectFile {
      */
     public BuildFileType type() {
         return type;
+    }
+
+    /**
+     * @return Whether the file on disk has the text the project was loaded with
+     */
+    public boolean isUnchangedOnDisk() {
+        try {
+            return loadedText.equals(IoUtils.readUtf8File(path));
+        } catch (UncheckedIOException e) {
+            return false;
+        }
     }
 
     /**
