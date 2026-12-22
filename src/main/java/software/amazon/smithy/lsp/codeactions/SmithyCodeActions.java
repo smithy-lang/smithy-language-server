@@ -24,6 +24,9 @@ import org.eclipse.lsp4j.CodeAction;
 import org.eclipse.lsp4j.CodeActionParams;
 import org.eclipse.lsp4j.Diagnostic;
 import software.amazon.smithy.lsp.diagnostics.SmithyDiagnostics;
+import software.amazon.smithy.lsp.project.IdlFile;
+import software.amazon.smithy.lsp.project.ProjectFile;
+import software.amazon.smithy.lsp.syntax.Syntax;
 
 public final class SmithyCodeActions {
     public static final String SMITHY_UPDATE_VERSION = "smithyUpdateVersion";
@@ -49,16 +52,19 @@ public final class SmithyCodeActions {
      * {@link CodeActionParams}.
      * @param params {@link CodeActionParams} coming from
      * {@link org.eclipse.lsp4j.services.TextDocumentService#codeAction(CodeActionParams)}
+     * @param file the file the code actions are requested for, or null if it isn't known
      * @return a list of {@link CodeAction} that can be applied
      */
-    public static List<CodeAction> versionCodeActions(CodeActionParams params) {
+    public static List<CodeAction> versionCodeActions(CodeActionParams params, ProjectFile file) {
         ArrayList<CodeAction> actions = new ArrayList<>();
 
         String fileUri = params.getTextDocument().getUri();
         boolean defineVersion = params.getContext().getDiagnostics().stream()
                 .anyMatch(diagnosticCodePredicate(SmithyDiagnostics.DEFINE_VERSION));
         if (defineVersion) {
-            actions.add(DefineVersionCodeAction.build(fileUri));
+            boolean hasShapeOrApply = !(file instanceof IdlFile idlFile) || idlFile.getParse().statements().stream()
+                    .anyMatch(s -> s instanceof Syntax.Statement.ShapeDef || s instanceof Syntax.Statement.Apply);
+            actions.add(DefineVersionCodeAction.build(fileUri, hasShapeOrApply));
         }
         Optional<Diagnostic> updateVersionDiagnostic = params.getContext().getDiagnostics().stream()
                 .filter(diagnosticCodePredicate(SmithyDiagnostics.UPDATE_VERSION)).findFirst();

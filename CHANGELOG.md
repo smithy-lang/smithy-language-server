@@ -6,6 +6,7 @@
 
 * Fixed the project not reloading when a build file, like `smithy-build.json`, changes outside the editor, for example after `git checkout` or `git pull` ([#354](https://github.com/smithy-lang/smithy-language-server/pull/354))
 * Fixed Find References and Rename sometimes failing with an internal error when a Smithy file is created or deleted while the request runs ([#357](https://github.com/smithy-lang/smithy-language-server/pull/357))
+* Fixed the "Define the Smithy version" quick fix inserting `$version: "1"` in files without shape or `apply` statements, which then needed a second quick fix to update to IDL 2. It now inserts `$version: "2"` there, and its title shows the version it inserts ([#358](https://github.com/smithy-lang/smithy-language-server/pull/358))
 
 ## 0.11.2 (2026-12-22)
 

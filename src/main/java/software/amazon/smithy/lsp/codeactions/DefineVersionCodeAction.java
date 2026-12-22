@@ -24,6 +24,7 @@ import software.amazon.smithy.lsp.protocol.LspAdapter;
 
 public final class DefineVersionCodeAction {
     private static final int DEFAULT_VERSION = 1;
+    private static final int EMPTY_FILE_VERSION = 2;
 
     private DefineVersionCodeAction() {
 
@@ -32,16 +33,22 @@ public final class DefineVersionCodeAction {
     /**
      * Build a CodeAction instance that will add a $version statement at
      * the top of the file.
+     *
+     * <p>A file without a $version is parsed as IDL 1, so the inserted version
+     * is 1 unless the file has no shape or apply statements.
+     *
      * @param fileUri path to the file to update
+     * @param hasShapeOrApply whether the file may contain shape or apply statements
      * @return a CodeAction with a single TextEdit in it
      */
-    public static CodeAction build(String fileUri) {
-        CodeAction codeAction = new CodeAction("Define the Smithy version");
+    public static CodeAction build(String fileUri, boolean hasShapeOrApply) {
+        int version = hasShapeOrApply ? DEFAULT_VERSION : EMPTY_FILE_VERSION;
+        CodeAction codeAction = new CodeAction("Define the Smithy version as " + version);
         codeAction.setKind(SmithyCodeActions.SMITHY_DEFINE_VERSION);
         WorkspaceEdit wEdit = new WorkspaceEdit();
         TextEdit edit = new TextEdit(
                 LspAdapter.origin(),
-                String.format("$version: \"%s\"%n%n", DEFAULT_VERSION));
+                String.format("$version: \"%s\"%n%n", version));
         Map<String, List<TextEdit>> changes = Map.of(fileUri, List.of(edit));
         wEdit.setChanges(changes);
         codeAction.setEdit(wEdit);

@@ -83,6 +83,7 @@ public class SmithyVersionRefactoringTest {
         List<Either<Command, CodeAction>> response = server.codeAction(codeActionParams).get();
         assertThat(response, hasSize(1));
         CodeAction action = response.get(0).getRight();
+        assertThat(action.getTitle(), equalTo("Define the Smithy version as 1"));
         assertThat(action.getEdit().getChanges(), hasKey(uri));
         List<TextEdit> edits = action.getEdit().getChanges().get(uri);
         assertThat(edits, hasSize(1));
@@ -172,6 +173,74 @@ public class SmithyVersionRefactoringTest {
                     || c.equals(SmithyDiagnostics.UPDATE_VERSION))
                 .collect(Collectors.toList());
         assertThat(codes, hasSize(0));
+    }
+
+    @Test
+    public void defineVersionInEmptyFile() throws Exception {
+        assertDefineVersion("", "2", safeString("""
+                $version: "2"
+
+                """));
+    }
+
+    @Test
+    public void defineVersionInFileWithoutShapes() throws Exception {
+        assertDefineVersion(safeString("""
+                metadata foo = "bar"
+
+                namespace com.foo
+
+                use com.bar#Bar
+                """), "2", safeString("""
+                $version: "2"
+
+                metadata foo = "bar"
+
+                namespace com.foo
+
+                use com.bar#Bar
+                """));
+    }
+
+    @Test
+    public void defineVersionInFileWithApply() throws Exception {
+        assertDefineVersion(safeString("""
+                namespace com.foo
+
+                apply com.bar#Bar @documentation("bar")
+                """), "1", safeString("""
+                $version: "1"
+
+                namespace com.foo
+
+                apply com.bar#Bar @documentation("bar")
+                """));
+    }
+
+    private static void assertDefineVersion(String model, String version, String expected) throws Exception {
+        TestWorkspace workspace = TestWorkspace.singleModel(model);
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        String uri = workspace.getUri("main.smithy");
+        server.didOpen(new RequestBuilders.DidOpen().uri(uri).text(model).build());
+
+        List<Diagnostic> diagnostics = SmithyDiagnostics.getFileDiagnostics(
+                server.getState().findProjectAndFile(uri), server.getMinimumSeverity());
+        CodeActionContext context = new CodeActionContext(diagnostics);
+        context.setTriggerKind(CodeActionTriggerKind.Automatic);
+        CodeActionParams codeActionParams = new CodeActionParams(
+                new TextDocumentIdentifier(uri),
+                LspAdapter.origin(),
+                context);
+        List<Either<Command, CodeAction>> response = server.codeAction(codeActionParams).get();
+        assertThat(response, hasSize(1));
+        CodeAction action = response.get(0).getRight();
+        assertThat(action.getTitle(), equalTo("Define the Smithy version as " + version));
+        List<TextEdit> edits = action.getEdit().getChanges().get(uri);
+        assertThat(edits, hasSize(1));
+        TextEdit edit = edits.get(0);
+        Document document = server.getState().findProjectAndFile(uri).file().document();
+        document.applyEdit(edit.getRange(), edit.getNewText());
+        assertThat(document.copyText(), equalTo(expected));
     }
 
     @Test
