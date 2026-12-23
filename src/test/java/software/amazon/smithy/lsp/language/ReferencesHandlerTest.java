@@ -254,6 +254,44 @@ public class ReferencesHandlerTest {
     }
 
     @Test
+    public void escapedStringIdRef() {
+        // Each pair of markers is the start and end of an expected range.
+        var twp = TextWithPositions.from("""
+                $version: "2"
+                namespace com.foo
+                @trait
+                structure myTrait {
+                    @idRef
+                    ref: String
+                }
+                @myTrait(ref: "%com.foo#F\\u006Fo%")
+                structure A {}
+                @myTrait(ref: "%com.foo#F\\u006Fo%$bar")
+                structure B {}
+                structure %Foo% {
+                    bar: String
+                }
+                """);
+        var positions = twp.positions();
+        List<Range> expected = new ArrayList<>();
+        for (int i = 0; i < positions.length; i += 2) {
+            expected.add(new Range(positions[i], positions[i + 1]));
+        }
+        TestWorkspace workspace = TestWorkspace.singleModel(twp.text());
+        Project project = ProjectTest.load(workspace.getRoot());
+        String uri = workspace.getUri("main.smithy");
+        IdlFile idlFile = (IdlFile) project.getProjectFile(uri);
+        ReferenceParams params = RequestBuilders.positionRequest()
+                .uri(uri)
+                .position(positions[4])
+                .buildReference();
+        var ranges = new ReferencesHandler(project, idlFile).handle(params).stream()
+                .map(Location::getRange)
+                .toList();
+        assertThat(ranges, containsInAnyOrder(expected.toArray()));
+    }
+
+    @Test
     public void inlineIoReferences() {
         // No refs on the actual inline shape def. It isn't named in the text, so
         // don't consider it a ref.

@@ -15,6 +15,8 @@ import software.amazon.smithy.lsp.protocol.LspAdapter;
 import software.amazon.smithy.lsp.syntax.StatementView;
 import software.amazon.smithy.lsp.syntax.Syntax;
 import software.amazon.smithy.model.Model;
+import software.amazon.smithy.model.loader.ModelSyntaxException;
+import software.amazon.smithy.model.node.Node;
 import software.amazon.smithy.model.shapes.ListShape;
 import software.amazon.smithy.model.shapes.MapShape;
 import software.amazon.smithy.model.shapes.MemberShape;
@@ -233,6 +235,19 @@ final class References {
 
     private void addIdRef(Syntax.Node.Str id) {
         String value = id.stringValue();
+        if (id.type() == Syntax.Node.Type.Str && value.indexOf('\\') >= 0) {
+            // Quoted values keep their escapes, like F\u006Fo for Foo.
+            String raw = value;
+            try {
+                value = Node.parse("\"" + value + "\"").expectStringNode().getValue();
+            } catch (ModelSyntaxException e) {
+                return;
+            }
+            // Ranges come from the raw text, so they can't split an escaped # or $.
+            if (!value.replaceAll("[^#$]", "").equals(raw.replaceAll("[^#$]", ""))) {
+                return;
+            }
+        }
         int memberIdx = value.indexOf('$');
         String shapeId = memberIdx >= 0 ? value.substring(0, memberIdx) : value;
         if (findShape(shapeId)
