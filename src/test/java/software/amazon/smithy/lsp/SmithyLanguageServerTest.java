@@ -20,6 +20,7 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.sameInstance;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static software.amazon.smithy.lsp.LspMatchers.diagnosticWithMessage;
 import static software.amazon.smithy.lsp.LspMatchers.hasLabel;
 import static software.amazon.smithy.lsp.LspMatchers.hasText;
@@ -3116,7 +3117,7 @@ public class SmithyLanguageServerTest {
         File buildFile = workspace.getRoot().resolve("smithy-build.json").toFile();
         SmithyLanguageServer server;
         try {
-            buildFile.setReadable(false);
+            assumeTrue(buildFile.setReadable(false), "Can't make files unreadable on this file system");
             server = initFromWorkspace(workspace);
         } finally {
             buildFile.setReadable(true);
@@ -3138,7 +3139,7 @@ public class SmithyLanguageServerTest {
         File buildFile = workspace.getRoot().resolve("smithy-build.json").toFile();
         SmithyLanguageServer server;
         try {
-            buildFile.setReadable(false);
+            assumeTrue(buildFile.setReadable(false), "Can't make files unreadable on this file system");
             server = initFromWorkspace(workspace);
         } finally {
             buildFile.setReadable(true);
