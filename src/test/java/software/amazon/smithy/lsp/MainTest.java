@@ -37,14 +37,15 @@ public class MainTest {
     static Stream<Arguments> messageSequences() {
         long livePid = ProcessHandle.current().pid();
         return Stream.of(
-                Arguments.of("no traffic", List.of()),
-                Arguments.of("null processId", List.of(initialize("null"), initialized(), DID_OPEN)),
-                Arguments.of("live processId", List.of(initialize(String.valueOf(livePid)), initialized(), DID_OPEN)));
+                Arguments.of("no traffic", List.of(), 1),
+                Arguments.of("null processId", List.of(initialize("null"), initialized(), DID_OPEN), 1),
+                Arguments.of("live processId", List.of(initialize(String.valueOf(livePid)), initialized(), DID_OPEN), 1),
+                Arguments.of("shutdown", List.of(initialize("null"), initialized(), DID_OPEN, shutdown()), 0));
     }
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("messageSequences")
-    public void exitsWhenStdinCloses(String name, List<String> messages) throws Exception {
+    public void exitsWhenStdinCloses(String name, List<String> messages, int exitCode) throws Exception {
         Process process = startMain(ProcessBuilder.Redirect.PIPE);
         try {
             try (OutputStream stdin = process.getOutputStream()) {
@@ -52,10 +53,13 @@ public class MainTest {
                 if (!messages.isEmpty()) {
                     assertInitializeResponse(process.getInputStream());
                 }
+                if (messages.contains(shutdown())) {
+                    readResponse(process.getInputStream(), 2);
+                }
             }
 
             assertTrue(process.waitFor(20, TimeUnit.SECONDS), "server did not exit after stdin closed");
-            assertEquals(0, process.exitValue());
+            assertEquals(exitCode, process.exitValue());
         } finally {
             process.destroyForcibly();
         }
@@ -63,7 +67,7 @@ public class MainTest {
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("messageSequences")
-    public void exitsWhenSocketCloses(String name, List<String> messages) throws Exception {
+    public void exitsWhenSocketCloses(String name, List<String> messages, int exitCode) throws Exception {
         // Main connects to "localhost", so listen on the same address.
         try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getByName("localhost"))) {
             serverSocket.setSoTimeout(20_000);
@@ -74,10 +78,15 @@ public class MainTest {
                     if (!messages.isEmpty()) {
                         assertInitializeResponse(socket.getInputStream());
                     }
+                    if (messages.contains(shutdown())) {
+                        // Closing a socket with unread data resets the connection, and on
+                        // Windows the server then loses messages it hasn't read yet.
+                        readResponse(socket.getInputStream(), 2);
+                    }
                 }
 
                 assertTrue(process.waitFor(20, TimeUnit.SECONDS), "server did not exit after socket closed");
-                assertEquals(0, process.exitValue());
+                assertEquals(exitCode, process.exitValue());
             } finally {
                 process.destroyForcibly();
             }
@@ -173,15 +182,18 @@ public class MainTest {
     }
 
     private static void assertInitializeResponse(InputStream in) {
-        String response = assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+        assertThat(readResponse(in, 1), containsString("\"result\":{\"capabilities\":"));
+    }
+
+    private static String readResponse(InputStream in, int id) {
+        return assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
             while (true) {
                 String message = readMessage(in);
-                if (message.contains("\"id\":1,")) {
+                if (message.contains("\"id\":" + id + ",")) {
                     return message;
                 }
             }
         });
-        assertThat(response, containsString("\"result\":{\"capabilities\":"));
     }
 
     private static String readMessage(InputStream in) throws IOException {
@@ -200,7 +212,7 @@ public class MainTest {
         int c;
         while ((c = in.read()) != '\n') {
             if (c == -1) {
-                throw new EOFException("stream closed before the initialize response");
+                throw new EOFException("stream closed before the expected response");
             }
             if (c != '\r') {
                 line.append((char) c);
