@@ -20,6 +20,7 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.sameInstance;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static software.amazon.smithy.lsp.LspMatchers.diagnosticWithMessage;
 import static software.amazon.smithy.lsp.LspMatchers.hasLabel;
 import static software.amazon.smithy.lsp.LspMatchers.hasText;
@@ -32,6 +33,7 @@ import static software.amazon.smithy.lsp.document.DocumentTest.safeString;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
+import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -3107,6 +3109,49 @@ public class SmithyLanguageServerTest {
 
         Project project = server.getState().findProjectByRoot(workspace.getName());
         assertThat(project.getAllSmithyFilePaths(), hasItem(endsWith("extra.smithy")));
+    }
+
+    @Test
+    public void reloadsProjectWhoseFirstLoadFailedWhenBuildFileChanges() {
+        TestWorkspace workspace = TestWorkspace.singleModel("namespace com.foo\n");
+        File buildFile = workspace.getRoot().resolve("smithy-build.json").toFile();
+        SmithyLanguageServer server;
+        try {
+            assumeTrue(buildFile.setReadable(false), "Can't make files unreadable on this file system");
+            server = initFromWorkspace(workspace);
+        } finally {
+            buildFile.setReadable(true);
+        }
+        assertThat(server.getState().findProjectByRoot(workspace.getName()).type(), equalTo(Project.Type.EMPTY));
+
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(workspace.getUri("smithy-build.json"), FileChangeType.Changed)
+                .build());
+
+        Project project = server.getState().findProjectByRoot(workspace.getName());
+        assertThat(project.type(), equalTo(Project.Type.NORMAL));
+        assertThat(project.getAllSmithyFilePaths(), hasItem(endsWith("main.smithy")));
+    }
+
+    @Test
+    public void removesProjectWhoseFirstLoadFailedWhenBuildFileIsDeleted() throws Exception {
+        TestWorkspace workspace = TestWorkspace.singleModel("namespace com.foo\n");
+        File buildFile = workspace.getRoot().resolve("smithy-build.json").toFile();
+        SmithyLanguageServer server;
+        try {
+            assumeTrue(buildFile.setReadable(false), "Can't make files unreadable on this file system");
+            server = initFromWorkspace(workspace);
+        } finally {
+            buildFile.setReadable(true);
+        }
+        assertThat(server.getState().findProjectByRoot(workspace.getName()).type(), equalTo(Project.Type.EMPTY));
+        Files.delete(buildFile.toPath());
+
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(workspace.getUri("smithy-build.json"), FileChangeType.Deleted)
+                .build());
+
+        assertThat(server.getState().findProjectByRoot(workspace.getName()), nullValue());
     }
 
     @Test

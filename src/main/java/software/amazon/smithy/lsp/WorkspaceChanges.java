@@ -35,7 +35,8 @@ final class WorkspaceChanges {
 
         List<ProjectFileMatcher> projectFileMatchers = new ArrayList<>();
         state.getAllProjects().forEach(project -> {
-            if (project.type() == Project.Type.NORMAL) {
+            // An empty project is one whose load failed, so a change to its build files reloads it
+            if (project.type() == Project.Type.NORMAL || project.type() == Project.Type.EMPTY) {
                 projectFileMatchers.add(createProjectFileMatcher(project.root().toString(), project));
             }
         });
