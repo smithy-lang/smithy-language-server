@@ -1051,6 +1051,95 @@ public class RenameHandlerTest {
     }
 
     @Test
+    public void escapedStringIdRef() {
+        var twp = TextWithPositions.from("""
+                $version: "2"
+                namespace com.foo
+                @trait
+                structure myTrait {
+                    @idRef
+                    ref: String
+                }
+                @myTrait(ref: "com.foo#F\\u006Fo")
+                structure A {}
+                @myTrait(ref: "com.foo#F\\u006Fo$bar")
+                structure B {}
+                structure %Foo {
+                    bar: String
+                }
+                """);
+        var result = getEdits("Bar", twp);
+        assertAllEditsMake(result, """
+                $version: "2"
+                namespace com.foo
+                @trait
+                structure myTrait {
+                    @idRef
+                    ref: String
+                }
+                @myTrait(ref: "com.foo#Bar")
+                structure A {}
+                @myTrait(ref: "com.foo#Bar$bar")
+                structure B {}
+                structure Bar {
+                    bar: String
+                }
+                """);
+    }
+
+    @Test
+    public void skipsIdRefsWithEscapedSeparators() {
+        var twp1 = TextWithPositions.from("""
+                $version: "2"
+                namespace com.foo
+                @trait
+                structure myTrait {
+                    @idRef
+                    ref: String
+                }
+                @myTrait(ref: "com.foo#F\\u006Fo\\u0024bar")
+                structure A {}
+                @myTrait(ref: "com.foo\\u0023Foo")
+                structure B {}
+                @myTrait(ref: "com.foo#F\\u006Fo")
+                structure C {}
+                structure %Foo {
+                    bar: String
+                }
+                """);
+        var twp2 = TextWithPositions.from("""
+                $version: "2"
+                namespace com.bar
+                use com.foo#myTrait
+                @myTrait(ref: "com.foo\\u0023Foo")
+                structure D {}
+                """);
+        var result = getEdits("Bar", twp1, twp2);
+        assertAllEditsMake(result, """
+                $version: "2"
+                namespace com.foo
+                @trait
+                structure myTrait {
+                    @idRef
+                    ref: String
+                }
+                @myTrait(ref: "com.foo#F\\u006Fo\\u0024bar")
+                structure A {}
+                @myTrait(ref: "com.foo\\u0023Foo")
+                structure B {}
+                @myTrait(ref: "com.foo#Bar")
+                structure C {}
+                structure Bar {
+                    bar: String
+                }
+                """);
+        String uri1 = result.workspace.getUri("model-1.smithy");
+        for (var workspaceEdit : result.edits) {
+            assertThat(workspaceEdit.getChanges().get(uri1), nullValue());
+        }
+    }
+
+    @Test
     public void prepare() {
         var twp = TextWithPositions.from("""
                 $version: "2"
