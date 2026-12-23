@@ -14,6 +14,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -21,6 +22,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -106,6 +108,41 @@ public class MainTest {
     @Test
     public void exitsWithOneWithoutShutdown() throws Exception {
         assertEquals(1, exitCodeAfter(initialize("null"), initialized(), exit()));
+    }
+
+    @Test
+    public void exitsWithOneWhenListenerFails(@TempDir Path root) throws Exception {
+        // Loading this project during initialize runs out of a 64 MB heap, and the
+        // OutOfMemoryError stops the message listener.
+        Files.writeString(root.resolve("smithy-build.json"), """
+                {"version": "1.0", "sources": ["model"]}""");
+        Files.createDirectory(root.resolve("model"));
+        StringBuilder model = new StringBuilder("$version: \"2\"\nnamespace com.example\n");
+        for (int i = 0; i < 40_000; i++) {
+            model.append("structure S").append(i).append(" { a: String, b: Integer, c: String }\n");
+        }
+        Files.writeString(root.resolve("model/big.smithy"), model);
+        String initialize = """
+                {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,
+                "workspaceFolders":[{"uri":"%s","name":"root"}],"capabilities":{}}}"""
+                .formatted(root.toUri());
+
+        Path java = Path.of(System.getProperty("java.home"), "bin", "java");
+        Path stderr = root.resolve("stderr.txt");
+        Process process = new ProcessBuilder(java.toString(), "-Xmx64m",
+                "-cp", System.getProperty("java.class.path"), Main.class.getName())
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(stderr.toFile())
+                .start();
+        // Keep stdin open until the server exits, so the listener failure ends it and not EOF.
+        try (OutputStream stdin = process.getOutputStream()) {
+            writeMessages(stdin, List.of(initialize));
+            assertTrue(process.waitFor(20, TimeUnit.SECONDS), "server did not exit after the listener failed");
+            assertEquals(1, process.exitValue());
+            assertThat(Files.readString(stderr), containsString("java.lang.OutOfMemoryError"));
+        } finally {
+            process.destroyForcibly();
+        }
     }
 
     private static int exitCodeAfter(String... messages) throws Exception {

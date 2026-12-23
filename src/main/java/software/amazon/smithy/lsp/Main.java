@@ -18,6 +18,7 @@ package software.amazon.smithy.lsp;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
 import org.eclipse.lsp4j.launch.LSPLauncher;
@@ -64,7 +65,14 @@ public final class Main {
         var client = launcher.getRemoteProxy();
         server.connect(client);
 
-        launcher.startListening().get();
+        try {
+            launcher.startListening().get();
+        } catch (ExecutionException e) {
+            // An Error, like OutOfMemoryError, stopped the message listener, so
+            // the server can't receive any more messages.
+            e.getCause().printStackTrace();
+            System.exit(1);
+        }
 
         // The input stream reached EOF. Give in-flight async work a few seconds to
         // write its responses and diagnostics, then exit instead of waiting for
