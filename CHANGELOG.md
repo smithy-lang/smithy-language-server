@@ -9,6 +9,7 @@
 * Fixed Find References and Rename sometimes failing with an internal error when a Smithy file is created or deleted while the request runs ([#357](https://github.com/smithy-lang/smithy-language-server/pull/357))
 * Fixed the "Define the Smithy version" quick fix inserting `$version: "1"` in files without shape or `apply` statements, which then needed a second quick fix to update to IDL 2. It now inserts `$version: "2"` there, and its title shows the version it inserts ([#358](https://github.com/smithy-lang/smithy-language-server/pull/358))
 * Fixed the server taking about 60 seconds to exit after an error, like running out of memory while loading a project during `initialize`, stopped it from receiving messages. It now exits with code 1 right away ([#362](https://github.com/smithy-lang/smithy-language-server/pull/362))
+* Fixed the server exiting with code 0 when the client closes its input stream, stdin or the socket with `--port`, without sending a `shutdown` request first. It now exits with code 1, like it does for `exit` without `shutdown` ([#362](https://github.com/smithy-lang/smithy-language-server/pull/362))
 
 ## 0.11.2 (2026-12-22)
 

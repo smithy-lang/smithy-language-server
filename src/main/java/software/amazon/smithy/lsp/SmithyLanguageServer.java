@@ -357,6 +357,10 @@ public class SmithyLanguageServer implements
         return completedFuture(new Object());
     }
 
+    boolean isShutdownRequested() {
+        return shutdownRequested;
+    }
+
     @Override
     public void exit() {
         // The LSP spec asks for exit code 1 when the client never sent a shutdown request.

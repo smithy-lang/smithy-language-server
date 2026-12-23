@@ -76,9 +76,10 @@ public final class Main {
 
         // The input stream reached EOF. Give in-flight async work a few seconds to
         // write its responses and diagnostics, then exit instead of waiting for
-        // lsp4j's idle non-daemon threads to time out.
+        // lsp4j's idle non-daemon threads to time out. Like the exit notification,
+        // exit with code 1 if the client never sent a shutdown request.
         ForkJoinPool.commonPool().awaitQuiescence(5, TimeUnit.SECONDS);
-        System.exit(0);
+        System.exit(server.isShutdownRequested() ? 0 : 1);
     }
 
     private static void printHelp(ServerArguments serverArguments) {
