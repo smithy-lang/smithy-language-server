@@ -211,6 +211,7 @@ public final class ServerState implements ManagedFiles {
                     lifecycleTasks.startRebuild(uri);
                 }
             }
+            lifecycleTasks.reload(projectName);
 
             if (updatedProject.type() == Project.Type.EMPTY) {
                 removeProjectAndResolve(projectName);

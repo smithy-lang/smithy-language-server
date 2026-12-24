@@ -42,7 +42,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.eclipse.lsp4j.CompletionItem;
 import org.eclipse.lsp4j.CompletionParams;
 import org.eclipse.lsp4j.DeclarationParams;
@@ -594,6 +597,141 @@ public class SmithyLanguageServerTest {
 
         assertThat(lastDiagnostics(client, uri),
                 not(hasItem(diagnosticWithMessage(containsString("Model.UnresolvedTrait")))));
+    }
+
+    @Test
+    public void runningRebuildDoesNotSendDiagnosticsOfOtherFilesAfterAReload() throws Exception {
+        assertRunningRebuildDoesNotSendDiagnosticsOfOtherFilesAfterAReload((server, editedUri) -> {
+        });
+    }
+
+    @Test
+    public void runningRebuildOfClosedFileDoesNotSendDiagnosticsOfOtherFilesAfterAReload() throws Exception {
+        assertRunningRebuildDoesNotSendDiagnosticsOfOtherFilesAfterAReload((server, editedUri) -> {
+            server.didClose(RequestBuilders.didClose().uri(editedUri).build());
+        });
+    }
+
+    private interface WhileRebuildRuns {
+        void run(SmithyLanguageServer server, String editedUri) throws Exception;
+    }
+
+    private static void assertRunningRebuildDoesNotSendDiagnosticsOfOtherFilesAfterAReload(
+            WhileRebuildRuns whileRebuildRuns
+    ) throws Exception {
+        String modelA = safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                structure Foo {
+                    data: Blob = #hex "ab"
+                }
+                """);
+        String modelB = safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                @unknown
+                string Bar
+                """);
+        String modelC = safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                @unknown
+                string Baz
+                """);
+        TestWorkspace workspace = TestWorkspace.multipleModels(modelA, modelB, modelC);
+        BlockingClient client = new BlockingClient();
+        SmithyLanguageServer server = initFromWorkspace(workspace, client);
+        String uriA = workspace.getUri("model-0.smithy");
+        String uriB = workspace.getUri("model-1.smithy");
+        String uriC = workspace.getUri("model-2.smithy");
+        server.didOpen(new RequestBuilders.DidOpen().uri(uriA).text(modelA).build());
+        server.didOpen(new RequestBuilders.DidOpen().uri(uriB).text(modelB).build());
+        server.didOpen(new RequestBuilders.DidOpen().uri(uriC).text(modelC).build());
+
+        // Loading A throws on an odd number of hex digits, so B's and C's changes are lost with A's
+        server.didChange(new RequestBuilders.DidChange()
+                .uri(uriA)
+                .range(new RangeBuilder().startLine(4).startCharacter(24).endLine(4).endCharacter(24).build())
+                .text("c")
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+        server.getState().lifecycleTasks().waitForAllRebuilds();
+        for (String uri : List.of(uriB, uriC)) {
+            server.didChange(new RequestBuilders.DidChange()
+                    .uri(uri)
+                    .range(new RangeBuilder().startLine(5).startCharacter(0).endLine(5).endCharacter(0).build())
+                    .text("\n")
+                    .build());
+            server.getState().lifecycleTasks().waitForAllTasks();
+            server.getState().lifecycleTasks().waitForAllRebuilds();
+        }
+
+        // The rebuild that fixes A sends B's and C's diagnostics. It's held at the first one while
+        // the project is reloaded with a file that defines their trait.
+        client.blockNextPublish();
+        server.didChange(new RequestBuilders.DidChange()
+                .uri(uriA)
+                .range(new RangeBuilder().startLine(4).startCharacter(24).endLine(4).endCharacter(25).build())
+                .text("")
+                .build());
+        client.awaitBlocked();
+        whileRebuildRuns.run(server, uriA);
+        workspace.addModel("trait.smithy", safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                @trait
+                structure unknown {}
+                """));
+        List<String> sources = new ArrayList<>(workspace.getConfig().getSources());
+        sources.add("trait.smithy");
+        workspace.updateConfig(workspace.getConfig().toBuilder().sources(sources).build());
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(workspace.getUri("smithy-build.json"), FileChangeType.Changed)
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+        client.release();
+        server.getState().lifecycleTasks().waitForAllRebuilds();
+
+        for (String uri : List.of(uriB, uriC)) {
+            assertThat(lastDiagnostics(client, uri),
+                    not(hasItem(diagnosticWithMessage(containsString("Model.UnresolvedTrait")))));
+        }
+    }
+
+    // Holds the next publishDiagnostics, after recording it, until it's released
+    private static final class BlockingClient extends StubClient {
+        private final AtomicBoolean blockNext = new AtomicBoolean();
+        private final CountDownLatch blocked = new CountDownLatch(1);
+        private final CountDownLatch released = new CountDownLatch(1);
+
+        void blockNextPublish() {
+            blockNext.set(true);
+        }
+
+        void awaitBlocked() throws InterruptedException {
+            assertThat(blocked.await(10, TimeUnit.SECONDS), is(true));
+        }
+
+        void release() {
+            released.countDown();
+        }
+
+        @Override
+        public void publishDiagnostics(PublishDiagnosticsParams diagnostics) {
+            super.publishDiagnostics(diagnostics);
+            if (blockNext.compareAndSet(true, false)) {
+                blocked.countDown();
+                try {
+                    released.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
     }
 
     @Test

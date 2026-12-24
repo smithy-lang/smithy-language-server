@@ -21,6 +21,7 @@ import java.util.function.BooleanSupplier;
 final class FileTasks {
     private final Map<String, CompletableFuture<Void>> tasks = new HashMap<>();
     private final Map<String, AtomicLong> rebuildVersions = new ConcurrentHashMap<>();
+    private final Map<String, AtomicLong> reloadVersions = new ConcurrentHashMap<>();
     private final Map<String, CompletableFuture<Void>> rebuilds = new ConcurrentHashMap<>();
 
     CompletableFuture<Void> getTask(String uri) {
@@ -46,6 +47,27 @@ final class FileTasks {
     BooleanSupplier startRebuild(String uri) {
         AtomicLong latest = rebuildVersions.computeIfAbsent(uri, k -> new AtomicLong());
         long version = latest.incrementAndGet();
+        return () -> latest.get() != version;
+    }
+
+    /**
+     * Marks the project with the given root as reloaded.
+     *
+     * @param projectRoot The root of the project that was reloaded
+     */
+    void reload(String projectRoot) {
+        reloadVersions.computeIfAbsent(projectRoot, k -> new AtomicLong()).incrementAndGet();
+    }
+
+    /**
+     * Unlike {@link #startRebuild}, a later rebuild of a file doesn't change the check's result.
+     *
+     * @param projectRoot The root of a project
+     * @return A check that returns {@code true} once the project with the given root has been reloaded
+     */
+    BooleanSupplier reloadCheck(String projectRoot) {
+        AtomicLong latest = reloadVersions.computeIfAbsent(projectRoot, k -> new AtomicLong());
+        long version = latest.get();
         return () -> latest.get() != version;
     }
 
