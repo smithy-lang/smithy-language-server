@@ -482,6 +482,83 @@ public class SmithyLanguageServerTest {
     }
 
     @Test
+    public void fileOpenedBeforeRebuildOfEditRunsGetsDiagnosticsFromTheRebuild() throws Exception {
+        assertFileOpenedDuringRebuildGetsDiagnosticsFromTheRebuild((server, uriA, modelA) -> {
+            server.didChange(new RequestBuilders.DidChange()
+                    .uri(uriA)
+                    .range(new RangeBuilder().startLine(4).startCharacter(24).endLine(4).endCharacter(25).build())
+                    .text("")
+                    .build());
+        });
+    }
+
+    @Test
+    public void fileOpenedDuringRebuildOfSaveGetsDiagnosticsFromTheRebuild() throws Exception {
+        assertFileOpenedDuringRebuildGetsDiagnosticsFromTheRebuild((server, uriA, modelA) -> {
+            server.didSave(new DidSaveTextDocumentParams(new TextDocumentIdentifier(uriA), modelA));
+        });
+    }
+
+    @Test
+    public void fileOpenedDuringRebuildOfCloseGetsDiagnosticsFromTheRebuild() throws Exception {
+        // Closing A reverts it to the text on disk
+        assertFileOpenedDuringRebuildGetsDiagnosticsFromTheRebuild((server, uriA, modelA) -> {
+            server.didClose(RequestBuilders.didClose().uri(uriA).build());
+        });
+    }
+
+    private interface FixA {
+        void run(SmithyLanguageServer server, String uriA, String modelA) throws Exception;
+    }
+
+    private static void assertFileOpenedDuringRebuildGetsDiagnosticsFromTheRebuild(FixA fixA) throws Exception {
+        String modelA = safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                structure Foo {
+                    data: Blob = #hex "ab"
+                }
+                """);
+        String modelB = safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                string Bar
+                """);
+        TestWorkspace workspace = TestWorkspace.emptyWithDirSource();
+        workspace.addModel("model/a.smithy", modelA);
+        StubClient client = new StubClient();
+        SmithyLanguageServer server = initFromWorkspace(workspace, client);
+        String uriA = workspace.getUri("model/a.smithy");
+        String uriB = workspace.getUri("model/b.smithy");
+        server.didOpen(new RequestBuilders.DidOpen().uri(uriA).text(modelA).build());
+
+        // Loading A throws on an odd number of hex digits
+        server.didChange(new RequestBuilders.DidChange()
+                .uri(uriA)
+                .range(new RangeBuilder().startLine(4).startCharacter(24).endLine(4).endCharacter(24).build())
+                .text("c")
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        // B is created while the model fails to load, so it gets the load failure error
+        workspace.addModel("model/b.smithy", modelB);
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(uriB, FileChangeType.Created)
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        // Fixing A starts a rebuild, and B is opened before it finishes
+        fixA.run(server, uriA, modelA);
+        server.didOpen(new RequestBuilders.DidOpen().uri(uriB).text(modelB).build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+        server.getState().lifecycleTasks().waitForAllRebuilds();
+
+        assertThat(lastDiagnostics(client, uriB), empty());
+    }
+
+    @Test
     public void reloadingAProjectSupersedesItsPendingRebuilds() throws Exception {
         String modelA = safeString("""
                 $version: "2.1"

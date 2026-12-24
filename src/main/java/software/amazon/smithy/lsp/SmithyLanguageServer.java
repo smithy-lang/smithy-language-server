@@ -595,7 +595,20 @@ public class SmithyLanguageServer implements
             }
         }
 
-        state.lifecycleTasks().putTask(uri, sendFileDiagnostics(projectAndFile));
+        // A pending rebuild of another file in the project took its list of open files before this
+        // one was opened, so it won't send this file's diagnostics if it changes them
+        List<CompletableFuture<Void>> pendingRebuilds = new ArrayList<>();
+        state.lifecycleTasks().rebuilds().forEach((rebuildUri, rebuild) -> {
+            ProjectAndFile rebuilt = state.findProjectAndFile(rebuildUri);
+            if (rebuilt != null && rebuilt.project() == projectAndFile.project()) {
+                pendingRebuilds.add(rebuild);
+            }
+        });
+        CompletableFuture<Void> future = CompletableFuture
+                .allOf(pendingRebuilds.toArray(CompletableFuture[]::new))
+                .handle((unused, e) -> null)
+                .thenRunAsync(() -> publishFileDiagnostics(projectAndFile));
+        state.lifecycleTasks().putTask(uri, future);
     }
 
     @Override
@@ -921,7 +934,9 @@ public class SmithyLanguageServer implements
     // stage as update, not a later one, since a later didChange of the file cancels the stages that
     // haven't run yet, and the next rebuild won't report those files again.
     private CompletableFuture<Void> rebuildProject(ProjectAndFile projectAndFile, Supplier<Set<String>> update) {
-        return CompletableFuture.runAsync(rebuildTask(projectAndFile, update));
+        CompletableFuture<Void> rebuild = CompletableFuture.runAsync(rebuildTask(projectAndFile, update));
+        state.lifecycleTasks().putRebuild(projectAndFile.uri(), rebuild);
+        return rebuild;
     }
 
     private Runnable rebuildTask(ProjectAndFile projectAndFile, Supplier<Set<String>> update) {

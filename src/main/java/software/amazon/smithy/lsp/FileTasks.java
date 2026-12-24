@@ -5,6 +5,7 @@
 
 package software.amazon.smithy.lsp;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
@@ -72,7 +73,7 @@ final class FileTasks {
     }
 
     /**
-     * Tracks a delayed rebuild of the given file, which keeps running when its task is cancelled.
+     * Tracks a rebuild of the given file, which keeps running when its task is cancelled.
      *
      * @param uri The URI of the file being rebuilt
      * @param rebuild The rebuild
@@ -80,6 +81,10 @@ final class FileTasks {
     void putRebuild(String uri, CompletableFuture<Void> rebuild) {
         rebuilds.put(uri, rebuild);
         rebuild.whenComplete((unused, e) -> rebuilds.remove(uri, rebuild));
+    }
+
+    Map<String, CompletableFuture<Void>> rebuilds() {
+        return Collections.unmodifiableMap(rebuilds);
     }
 
     void putTask(String uri, CompletableFuture<Void> future) {
