@@ -3327,6 +3327,170 @@ public class SmithyLanguageServerTest {
     }
 
     @Test
+    public void reloadsWhenOpenBuildFileChangesOnDiskAndChangedEventComesFirst() {
+        TestWorkspace workspace = TestWorkspace.builder()
+                .withSourceDir(TestWorkspace.dir()
+                        .withPath("model")
+                        .withSourceFile("main.smithy", "namespace com.foo\n"))
+                .withSourceDir(TestWorkspace.dir()
+                        .withPath("extra")
+                        .withSourceFile("extra.smithy", "namespace com.bar\n"))
+                .withConfig(SmithyBuildConfig.builder()
+                        .version("1")
+                        .sources(List.of("model"))
+                        .build())
+                .build();
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        String buildJsonUri = workspace.getUri("smithy-build.json");
+        server.didOpen(RequestBuilders.didOpen()
+                .uri(buildJsonUri)
+                .text(workspace.readFile("smithy-build.json"))
+                .build());
+
+        // The watcher reports the change before the client reloads the clean buffer, so the
+        // Changed event's reload reads the old buffer
+        workspace.updateConfig(workspace.getConfig().toBuilder().sources(List.of("model", "extra")).build());
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(buildJsonUri, FileChangeType.Changed)
+                .build());
+        server.didChange(RequestBuilders.didChange()
+                .uri(buildJsonUri)
+                .text(workspace.readFile("smithy-build.json"))
+                .build());
+
+        Project project = server.getState().findProjectByRoot(workspace.getName());
+        assertThat(project.getAllSmithyFilePaths(), hasItem(endsWith("extra.smithy")));
+    }
+
+    @Test
+    public void registersWatchersForNewSourcesWhenChangedEventComesBeforeDidChange() {
+        TestWorkspace workspace = TestWorkspace.builder()
+                .withSourceDir(TestWorkspace.dir()
+                        .withPath("model")
+                        .withSourceFile("main.smithy", "namespace com.foo\n"))
+                .withSourceDir(TestWorkspace.dir()
+                        .withPath("extra")
+                        .withSourceFile("extra.smithy", "namespace com.bar\n"))
+                .withConfig(SmithyBuildConfig.builder()
+                        .version("1")
+                        .sources(List.of("model"))
+                        .build())
+                .build();
+        StubClient client = new StubClient();
+        SmithyLanguageServer server = initFromWorkspace(workspace, client);
+        server.initialized(new InitializedParams());
+        String buildJsonUri = workspace.getUri("smithy-build.json");
+        server.didOpen(RequestBuilders.didOpen()
+                .uri(buildJsonUri)
+                .text(workspace.readFile("smithy-build.json"))
+                .build());
+
+        workspace.updateConfig(workspace.getConfig().toBuilder().sources(List.of("model", "extra")).build());
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(buildJsonUri, FileChangeType.Changed)
+                .build());
+        client.clear();
+        server.didChange(RequestBuilders.didChange()
+                .uri(buildJsonUri)
+                .text(workspace.readFile("smithy-build.json"))
+                .build());
+
+        assertThat(client.capabilityRequests, contains(
+                instanceOf(UnregistrationParams.class),
+                instanceOf(RegistrationParams.class)));
+        List<String> globs = client.registrations.stream()
+                .flatMap(params -> params.getRegistrations().stream())
+                .filter(registration -> registration.getId().equals("WatchSmithyFiles"))
+                .flatMap(registration -> ((DidChangeWatchedFilesRegistrationOptions) registration
+                        .getRegisterOptions()).getWatchers().stream())
+                .map(watcher -> watcher.getGlobPattern().getLeft())
+                .toList();
+        assertThat(globs, hasItem(containsString("extra")));
+    }
+
+    @Test
+    public void sendsDiagnosticsOfNewlyAttachedFileWhenChangedEventComesBeforeDidChange() throws Exception {
+        TestWorkspace workspace = TestWorkspace.builder()
+                .withSourceDir(TestWorkspace.dir()
+                        .withPath("model")
+                        .withSourceFile("main.smithy", "namespace com.foo\n"))
+                .withSourceDir(TestWorkspace.dir()
+                        .withPath("extra")
+                        .withSourceFile("extra.smithy", "$version: \"2\"\nnamespace com.bar\n"))
+                .withConfig(SmithyBuildConfig.builder()
+                        .version("1")
+                        .sources(List.of("model"))
+                        .build())
+                .build();
+        StubClient client = new StubClient();
+        SmithyLanguageServer server = initFromWorkspace(workspace, client);
+        String buildJsonUri = workspace.getUri("smithy-build.json");
+        String extraUri = workspace.getUri("extra/extra.smithy");
+        server.didOpen(RequestBuilders.didOpen()
+                .uri(buildJsonUri)
+                .text(workspace.readFile("smithy-build.json"))
+                .build());
+        server.didOpen(RequestBuilders.didOpen()
+                .uri(extraUri)
+                .text(workspace.readFile("extra/extra.smithy"))
+                .build());
+
+        workspace.updateConfig(workspace.getConfig().toBuilder().sources(List.of("model", "extra")).build());
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(buildJsonUri, FileChangeType.Changed)
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+        assertThat(lastDiagnostics(client, extraUri).stream().map(d -> d.getCode().getLeft()).toList(),
+                hasItem(SmithyDiagnostics.DETACHED_FILE));
+
+        server.didChange(RequestBuilders.didChange()
+                .uri(buildJsonUri)
+                .text(workspace.readFile("smithy-build.json"))
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        assertThat(lastDiagnostics(client, extraUri).stream().map(d -> d.getCode().getLeft()).toList(),
+                not(hasItem(SmithyDiagnostics.DETACHED_FILE)));
+    }
+
+    @Test
+    public void undoingBuildFileEditDoesNotReload() {
+        TestWorkspace workspace = TestWorkspace.builder()
+                .withSourceDir(TestWorkspace.dir()
+                        .withPath("model")
+                        .withSourceFile("main.smithy", "namespace com.foo\n"))
+                .withConfig(SmithyBuildConfig.builder()
+                        .version("1")
+                        .sources(List.of("model"))
+                        .build())
+                .build();
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        String buildJsonUri = workspace.getUri("smithy-build.json");
+        String savedText = workspace.readFile("smithy-build.json");
+        server.didOpen(RequestBuilders.didOpen()
+                .uri(buildJsonUri)
+                .text(savedText)
+                .build());
+        Project project = server.getState().findProjectByRoot(workspace.getName());
+
+        server.didChange(RequestBuilders.didChange()
+                .uri(buildJsonUri)
+                .text("""
+                        {
+                            "version": "1.0",
+                            "sources": ["model", "extra"]
+                        }
+                        """)
+                .build());
+        server.didChange(RequestBuilders.didChange()
+                .uri(buildJsonUri)
+                .text(savedText)
+                .build());
+
+        assertThat(server.getState().findProjectByRoot(workspace.getName()), sameInstance(project));
+    }
+
+    @Test
     public void reloadsProjectWhoseFirstLoadFailedWhenBuildFileChanges() {
         TestWorkspace workspace = TestWorkspace.singleModel("namespace com.foo\n");
         File buildFile = workspace.getRoot().resolve("smithy-build.json").toFile();

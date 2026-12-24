@@ -83,6 +83,18 @@ public final class BuildFile implements ProjectFile {
     }
 
     /**
+     * @return Whether the document has the text on disk, but the project was loaded with other text
+     */
+    public boolean isDocumentNewerThanLoadedText() {
+        try {
+            String diskText = IoUtils.readUtf8File(path);
+            return !loadedText.equals(diskText) && document.copyText().equals(diskText);
+        } catch (UncheckedIOException e) {
+            return false;
+        }
+    }
+
+    /**
      * @return The latest computed {@link Syntax.NodeParseResult} of this build file
      * @apiNote Don't call this method over and over. {@link Syntax.NodeParseResult}
      *  is immutable so just call this once and use the returned value.
