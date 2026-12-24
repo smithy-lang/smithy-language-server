@@ -547,6 +547,14 @@ public class SmithyLanguageServer implements
                 state.lifecycleTasks().putTask(uri, future);
                 state.lifecycleTasks().putRebuild(uri, CompletableFuture.allOf(rebuild, future));
             }
+            // The buffer now has the text on disk, which the project wasn't loaded with, for example
+            // because the client reloaded the buffer after the watched-file Changed event's reload
+            // read the old text
+            case BuildFile buildFile when buildFile.isDocumentNewerThanLoadedText() -> {
+                reportProjectLoadErrors(state.tryInitProject(project.root()));
+                unregisterSmithyFileWatchers().thenRun(this::registerSmithyFileWatchers);
+                sendFileDiagnosticsForManagedDocuments();
+            }
             case BuildFile ignored -> {
                 CompletableFuture<Void> future = CompletableFuture
                         .runAsync(project::validateConfig)
