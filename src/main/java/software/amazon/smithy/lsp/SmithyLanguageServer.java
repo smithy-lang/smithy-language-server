@@ -934,10 +934,14 @@ public class SmithyLanguageServer implements
                 otherManaged.add(managed);
             }
         }
+        // A rebuild that's already running when the project is reloaded isn't skipped, so it mustn't
+        // send the old project's diagnostics after the reload's. A later rebuild of the file doesn't
+        // skip them, since it may not send them again.
+        BooleanSupplier isReloaded = state.lifecycleTasks().reloadCheck(projectAndFile.project().root().toString());
         return () -> {
             Set<String> changedPaths = update.get();
             for (ProjectAndFile managed : otherManaged) {
-                if (changedPaths.contains(managed.file().path())) {
+                if (changedPaths.contains(managed.file().path()) && !isReloaded.getAsBoolean()) {
                     publishFileDiagnostics(managed);
                 }
             }

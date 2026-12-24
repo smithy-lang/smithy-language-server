@@ -33,4 +33,17 @@ public class FileTasksTest {
 
         assertThat(a.getAsBoolean(), is(false));
     }
+
+    @Test
+    public void reloadIsDetectedByEarlierChecksButNotByLaterRebuilds() {
+        FileTasks tasks = new FileTasks();
+        BooleanSupplier before = tasks.reloadCheck("/project");
+        tasks.startRebuild("file:///project/a.smithy");
+        assertThat(before.getAsBoolean(), is(false));
+
+        tasks.reload("/project");
+        BooleanSupplier after = tasks.reloadCheck("/project");
+        assertThat(before.getAsBoolean(), is(true));
+        assertThat(after.getAsBoolean(), is(false));
+    }
 }
