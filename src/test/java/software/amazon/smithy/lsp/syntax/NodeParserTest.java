@@ -183,6 +183,14 @@ public class NodeParserTest {
         assertThat(value, instanceOf(Syntax.Node.Err.class));
     }
 
+    @ParameterizedTest
+    @MethodSource("invalidEscapedNewlinesProvider")
+    public void lineBreakIsNotAJsonString(String lineBreak) {
+        String text = "\"prefix" + lineBreak + "suffix\"";
+        Syntax.Node value = Syntax.parseNode(Document.of(text)).value();
+        assertThat(value, instanceOf(Syntax.Node.Err.class));
+    }
+
     private static Stream<Arguments> invalidEscapedNewlinesProvider() {
         return Stream.of(Arguments.of("\n"), Arguments.of("\r\n"), Arguments.of("\r"));
     }

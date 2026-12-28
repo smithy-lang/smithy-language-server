@@ -353,6 +353,45 @@ public class IdlParserTest {
         return Stream.of(Arguments.of("\n"), Arguments.of("\r\n"), Arguments.of("\r"));
     }
 
+    @Test
+    public void unclosedStringBeforeLaterString() {
+        String text = """
+                @documentation("Use NewWidget
+                structure Widget {}
+
+                @documentation("Replaces Widget.")
+                structure NewWidget {}
+                """;
+
+        assertTypesEqual(text,
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.ShapeDef);
+    }
+
+    @ParameterizedTest
+    @MethodSource("escapedLineBreakProvider")
+    public void stringsWithLineBreaksInTraits(String lineBreak) {
+        String text = String.join(lineBreak,
+                "@documentation(\"Use NewWidget instead.",
+                "Widget will be removed in the next major version.\")",
+                "structure Widget {}",
+                "",
+                "@tags([\"a",
+                "b\", \"c\"])",
+                "structure NewWidget {}",
+                "");
+        Syntax.IdlParseResult parse = Syntax.parseIdl(Document.of(text));
+
+        assertTypesEqual(text,
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.ShapeDef);
+        assertThat(parse.errors(), hasSize(0));
+    }
+
     @ParameterizedTest
     @MethodSource("backslashParityProvider")
     public void backslashParityInTrait(int backslashCount, boolean quoteEscaped) {

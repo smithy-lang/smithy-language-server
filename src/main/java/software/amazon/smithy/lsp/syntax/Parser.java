@@ -407,7 +407,19 @@ final class Parser extends SimpleParser {
             return new Syntax.Node.Str(currentLine(), start, strEnd, "");
         }
 
-        while (!isNl() && !eof()) {
+        // A quoted string can contain line breaks in the IDL, but while typing a string
+        // is often unclosed. Remember where the first line ends so that an unclosed
+        // string doesn't swallow the rest of the file.
+        int firstLineEnd = -1;
+        while (!eof()) {
+            if (isNl()) {
+                if (isJson) {
+                    break;
+                }
+                if (firstLineEnd == -1) {
+                    firstLineEnd = position();
+                }
+            }
             if (is('\\')) {
                 // An escape covers the next character, so an escaped quote doesn't
                 // end the string, and an escaped backslash doesn't escape the quote
@@ -423,16 +435,40 @@ final class Parser extends SimpleParser {
             }
             if (is('"')) {
                 skip(); // '"'
+                if (firstLineEnd != -1 && !isAfterMultilineString()) {
+                    // This quote most likely opens a later string.
+                    break;
+                }
                 int strEnd = position();
                 return new Syntax.Node.Str(currentLine(), start, strEnd, document.copySpan(start + 1, strEnd - 1));
             }
             skip();
         }
 
+        if (firstLineEnd != -1) {
+            rewindTo(firstLineEnd);
+        }
+
         Syntax.Node.Err err = new Syntax.Node.Err("unclosed string literal");
         err.start = start;
         setEnd(err);
         return err;
+    }
+
+    /**
+     * @return Whether the text after the current position, on the same line, can follow
+     *  the end of a string value, rather than being the contents of a later string.
+     */
+    private boolean isAfterMultilineString() {
+        int offset = 0;
+        while (peek(offset) == ' ' || peek(offset) == '\t') {
+            offset++;
+        }
+        return switch (peek(offset)) {
+            case Character.MIN_VALUE, '\n', '\r', ')', ']', '}', ',', ':' -> true;
+            case '/' -> peek(offset + 1) == '/';
+            default -> false;
+        };
     }
 
     private Syntax.Node num() {
