@@ -173,13 +173,18 @@ public class SmithyLanguageServer implements
     }
 
     private SmithyLanguageClient client;
-    private final ServerState state = new ServerState();
+    private final ServerState state;
     private ClientCapabilities clientCapabilities;
     private ServerOptions serverOptions;
     private String version;
     private volatile boolean shutdownRequested;
 
     SmithyLanguageServer() {
+        this(new ServerState());
+    }
+
+    SmithyLanguageServer(ServerState state) {
+        this.state = state;
     }
 
     ServerState getState() {
@@ -583,6 +588,13 @@ public class SmithyLanguageServer implements
 
         ProjectAndFile projectAndFile = state.open(uri, text);
 
+        if (state.shouldRetryDependencyResolution(projectAndFile.project())) {
+            // The reload has the opened file's text
+            reportProjectLoadErrors(state.retryDependencyResolution(projectAndFile.project()));
+            sendFileDiagnosticsForManagedDocuments();
+            return;
+        }
+
         if (textChanged) {
             projectAndFile.file().reparse();
             if (projectAndFile.file() instanceof BuildFile) {
@@ -661,6 +673,9 @@ public class SmithyLanguageServer implements
         if (projectAndFile.file() instanceof BuildFile) {
             reportProjectLoadErrors(state.tryInitProject(project.root()));
             unregisterSmithyFileWatchers().thenRun(this::registerSmithyFileWatchers);
+            sendFileDiagnosticsForManagedDocuments();
+        } else if (state.shouldRetryDependencyResolution(project)) {
+            reportProjectLoadErrors(state.retryDependencyResolution(project));
             sendFileDiagnosticsForManagedDocuments();
         } else {
             BooleanSupplier isSuperseded = state.lifecycleTasks().startRebuild(uri);
