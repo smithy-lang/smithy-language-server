@@ -1,5 +1,12 @@
 # Smithy Language Server Changelog
 
+## next
+
+### Bug fixes
+
+* Fixed document symbols, hover, Go to Definition, Find References and Rename missing shapes after an object or array value, like in a trait, metadata or a member default, that closes on the same line as a quoted string in it that has an escaped line break (`\` at the end of a line) or ends with an escaped backslash, like `@tags(["C:\\"])` ([#371](https://github.com/smithy-lang/smithy-language-server/pull/371))
+* Fixed build files, like `smithy-build.json`, dropping or garbling a string that ends with an escaped backslash, like `"build\\"`, and sometimes the keys and values after it, which could leave model files out of the project ([#371](https://github.com/smithy-lang/smithy-language-server/pull/371))
+
 ## 0.11.3 (2026-12-28)
 
 ### Bug fixes

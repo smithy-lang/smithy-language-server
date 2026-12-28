@@ -327,6 +327,50 @@ public class IdlParserTest {
                 Syntax.Node.Type.Str));
     }
 
+    @ParameterizedTest
+    @MethodSource("escapedLineBreakProvider")
+    public void stringsWithEscapedLineBreaksInTraits(String lineBreak) {
+        String text = String.join(lineBreak,
+                "@deprecated(message: \"Use NewWidget instead. Widget will be removed in the \\",
+                "next major version.\")",
+                "structure Widget {}",
+                "",
+                "@tags([\"a \\",
+                "b\", \"c\"])",
+                "structure NewWidget {}",
+                "");
+        Syntax.IdlParseResult parse = Syntax.parseIdl(Document.of(text));
+
+        assertTypesEqual(text,
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.ShapeDef);
+        assertThat(parse.errors(), hasSize(0));
+    }
+
+    private static Stream<Arguments> escapedLineBreakProvider() {
+        return Stream.of(Arguments.of("\n"), Arguments.of("\r\n"), Arguments.of("\r"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("backslashParityProvider")
+    public void backslashParityInTrait(int backslashCount, boolean quoteEscaped) {
+        String text = "@documentation(value: \"prefix" + "\\".repeat(backslashCount) + "\""
+                + (quoteEscaped ? "suffix\"" : "") + ")\nstructure Foo {}\n";
+        Syntax.IdlParseResult parse = Syntax.parseIdl(Document.of(text));
+
+        assertTypesEqual(text,
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.ShapeDef);
+        assertThat(parse.errors(), hasSize(0));
+    }
+
+    private static Stream<Arguments> backslashParityProvider() {
+        return Stream.of(Arguments.of(1, true), Arguments.of(2, false),
+                Arguments.of(3, true), Arguments.of(4, false));
+    }
+
     @Test
     public void goodControlWithEmptyString() {
         TextWithPositions text = TextWithPositions.from("""
