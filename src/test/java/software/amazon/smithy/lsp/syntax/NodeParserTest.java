@@ -171,9 +171,7 @@ public class NodeParserTest {
     private static Stream<Arguments> goodStringsProvider() {
         return Stream.of(
                 Arguments.of("\"foo\"", "foo"),
-                Arguments.of("\"\"", ""),
-                // A quoted string can span multiple lines (NL is a valid quoted_char).
-                Arguments.of("\"foo\nbar\"", "foo\nbar")
+                Arguments.of("\"\"", "")
         );
     }
 
@@ -181,6 +179,14 @@ public class NodeParserTest {
     @MethodSource("invalidEscapedNewlinesProvider")
     public void escapedNewlineIsNotAJsonString(String lineBreak) {
         String text = "\"prefix" + "\\" + lineBreak + "suffix\"";
+        Syntax.Node value = Syntax.parseNode(Document.of(text)).value();
+        assertThat(value, instanceOf(Syntax.Node.Err.class));
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidEscapedNewlinesProvider")
+    public void lineBreakIsNotAJsonString(String lineBreak) {
+        String text = "\"prefix" + lineBreak + "suffix\"";
         Syntax.Node value = Syntax.parseNode(Document.of(text)).value();
         assertThat(value, instanceOf(Syntax.Node.Err.class));
     }

@@ -216,7 +216,7 @@ public class IdlParserTest {
     public void parsesServiceAndResource() {
         String text = """
                 service Foo {
-                    version: "2024-08-15"
+                    version: "2024-08-15
                     operations: [
                         Op1
                         Op2
@@ -351,6 +351,28 @@ public class IdlParserTest {
 
     private static Stream<Arguments> escapedLineBreakProvider() {
         return Stream.of(Arguments.of("\n"), Arguments.of("\r\n"), Arguments.of("\r"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("escapedLineBreakProvider")
+    public void stringsWithLineBreaksInTraits(String lineBreak) {
+        String text = String.join(lineBreak,
+                "@documentation(\"Use NewWidget instead.",
+                "Widget will be removed in the next major version.\")",
+                "structure Widget {}",
+                "",
+                "@tags([\"a",
+                "b\", \"c\"])",
+                "structure NewWidget {}",
+                "");
+        Syntax.IdlParseResult parse = Syntax.parseIdl(Document.of(text));
+
+        assertTypesEqual(text,
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.ShapeDef);
+        assertThat(parse.errors(), hasSize(0));
     }
 
     @ParameterizedTest
