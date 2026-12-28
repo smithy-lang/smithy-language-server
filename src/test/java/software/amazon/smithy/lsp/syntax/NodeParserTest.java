@@ -415,6 +415,21 @@ public class NodeParserTest {
     }
 
     @Test
+    public void parsesStringEndingInEscapedBackslash() {
+        String text = """
+                {"a": "C:\\\\", "b": 1}""";
+        assertTypesEqual(text,
+                Syntax.Node.Type.Obj,
+                Syntax.Node.Type.Kvps,
+                Syntax.Node.Type.Kvp,
+                Syntax.Node.Type.Str,
+                Syntax.Node.Type.Str,
+                Syntax.Node.Type.Kvp,
+                Syntax.Node.Type.Str,
+                Syntax.Node.Type.Num);
+    }
+
+    @Test
     public void parsesTextBlocks() {
         String text = "[\"\"\"foo\"\"\", 2, \"bar\", 3, \"\", 4, \"\"\"\"\"\"]";
         assertTypesEqual(text,
