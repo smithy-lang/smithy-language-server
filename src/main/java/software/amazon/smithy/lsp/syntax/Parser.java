@@ -407,16 +407,32 @@ final class Parser extends SimpleParser {
             return new Syntax.Node.Str(currentLine(), start, strEnd, "");
         }
 
-        int last = '"';
-
-        // Potential micro-optimization - only loop while position < line end
         while (!isNl() && !eof()) {
-            if (is('"') && last != '\\') {
+            if (is('\\')) {
+                // An escape covers the next character, so an escaped quote doesn't
+                // end the string, and an escaped backslash doesn't escape the quote
+                // after it. An escaped line break (CRLF included) continues the string
+                // on the next line.
+                skip(); // '\'
+                // Escaped newlines are valid Smithy IDL, but not JSON.
+                if (isJson && isNl()) {
+                    break;
+                }
+                if (is('\r')) {
+                    skip();
+                    if (is('\n')) {
+                        skip();
+                    }
+                } else if (!eof()) {
+                    skip();
+                }
+                continue;
+            }
+            if (is('"')) {
                 skip(); // '"'
                 int strEnd = position();
                 return new Syntax.Node.Str(currentLine(), start, strEnd, document.copySpan(start + 1, strEnd - 1));
             }
-            last = peek();
             skip();
         }
 
