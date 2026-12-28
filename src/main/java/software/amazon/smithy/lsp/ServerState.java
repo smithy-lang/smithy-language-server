@@ -44,7 +44,9 @@ public final class ServerState implements ManagedFiles {
 
     private final Map<String, Project> projects;
     private final Set<Path> workspacePaths;
-    private final Set<String> managedUris;
+    // The paths of open files, to the URIs the client sent for them. Clients may encode a path
+    // differently than LspAdapter.toUri, such as file:///c%3A/... on Windows
+    private final Map<String, String> managedUris;
     private final FileTasks lifecycleTasks;
     private final Map<String, DependencyResolutionFailure> dependencyResolutionFailures;
     private final LongSupplier nanoTime;
@@ -59,7 +61,7 @@ public final class ServerState implements ManagedFiles {
     ServerState(LongSupplier nanoTime) {
         this.projects = new HashMap<>();
         this.workspacePaths = new HashSet<>();
-        this.managedUris = new HashSet<>();
+        this.managedUris = new HashMap<>();
         this.lifecycleTasks = new FileTasks();
         this.dependencyResolutionFailures = new HashMap<>();
         this.nanoTime = nanoTime;
@@ -77,7 +79,7 @@ public final class ServerState implements ManagedFiles {
      */
     public Collection<ProjectAndFile> getAllManaged() {
         List<ProjectAndFile> allManaged = new ArrayList<>(managedUris.size());
-        for (String uri : managedUris) {
+        for (String uri : managedUris.values()) {
             allManaged.add(findManaged(uri));
         }
         return allManaged;
@@ -92,7 +94,7 @@ public final class ServerState implements ManagedFiles {
 
     @Override
     public Document getManagedDocument(String uri) {
-        if (managedUris.contains(uri)) {
+        if (managedUris.containsKey(LspAdapter.toPath(uri))) {
             ProjectAndFile projectAndFile = findProjectAndFile(uri);
             if (projectAndFile != null) {
                 return projectAndFile.file().document();
@@ -122,14 +124,14 @@ public final class ServerState implements ManagedFiles {
     }
 
     ProjectAndFile findManaged(String uri) {
-        if (managedUris.contains(uri)) {
+        if (managedUris.containsKey(LspAdapter.toPath(uri))) {
             return findProjectAndFile(uri);
         }
         return null;
     }
 
     ProjectAndFile open(String uri, String text) {
-        managedUris.add(uri);
+        managedUris.put(LspAdapter.toPath(uri), uri);
 
         ProjectAndFile projectAndFile = findProjectAndFile(uri);
         if (projectAndFile != null) {
@@ -163,7 +165,7 @@ public final class ServerState implements ManagedFiles {
      *  rebuild, or its config a validation, otherwise {@code null}.
      */
     ProjectAndFile close(String uri) {
-        managedUris.remove(uri);
+        managedUris.remove(LspAdapter.toPath(uri));
 
         ProjectAndFile projectAndFile = findProjectAndFile(uri);
         if (projectAndFile == null) {
@@ -218,7 +220,7 @@ public final class ServerState implements ManagedFiles {
             // the files it loaded, or that were in the old project, are superseded. Otherwise,
             // they could send diagnostics of the project they started in after the reload's.
             // Files in other projects keep their pending tasks.
-            for (String uri : managedUris) {
+            for (String uri : managedUris.values()) {
                 if ((oldProject != null && oldProject.getProjectFile(uri) != null)
                         || updatedProject.getProjectFile(uri) != null) {
                     lifecycleTasks.cancelTask(uri);
@@ -364,9 +366,11 @@ public final class ServerState implements ManagedFiles {
                 project.updateFiles(createdUris, deletedUris);
 
                 // If any file was previously opened and created a detached project, remove them
+                Set<String> createdPaths = new HashSet<>(createdUris.size());
                 for (String createdUri : createdUris) {
-                    projects.remove(createdUri);
+                    createdPaths.add(LspAdapter.toPath(createdUri));
                 }
+                removeDetachedOrUnresolvedProjects(createdPaths);
             }
         }
 
@@ -402,9 +406,9 @@ public final class ServerState implements ManagedFiles {
             Set<String> removedPaths = new HashSet<>(currentProjectSmithyPaths);
             removedPaths.removeAll(updatedProjectSmithyPaths);
             for (String removedPath : removedPaths) {
-                String removedUri = LspAdapter.toUri(removedPath);
+                String removedUri = managedUris.get(removedPath);
                 // Only move to a detached project if the file is managed
-                if (managedUris.contains(removedUri)) {
+                if (removedUri != null) {
                     Document removedDocument = oldProject.getProjectFile(removedUri).document();
                     createDetachedProject(removedUri, removedDocument.copyText());
                 }
@@ -418,8 +422,11 @@ public final class ServerState implements ManagedFiles {
 
     private void removeDetachedOrUnresolvedProjects(Set<String> filePaths) {
         for (String filePath : filePaths) {
-            String uri = LspAdapter.toUri(filePath);
-            projects.remove(uri);
+            // Detached and unresolved projects are only kept for open files
+            String uri = managedUris.get(filePath);
+            if (uri != null) {
+                projects.remove(uri);
+            }
         }
     }
 
