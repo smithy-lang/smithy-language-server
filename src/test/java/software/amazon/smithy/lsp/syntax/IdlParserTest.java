@@ -213,6 +213,24 @@ public class IdlParserTest {
     }
 
     @Test
+    public void parsesEscapedLineBreakInString() {
+        String text = """
+                @deprecated(message: "first \\
+                second")
+                structure Foo {}
+                structure Bar {}
+                """;
+        assertTypesEqual(text,
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.ShapeDef);
+        assertTypesEqual(text.replace("\n", "\r\n"),
+                Syntax.Statement.Type.TraitApplication,
+                Syntax.Statement.Type.ShapeDef,
+                Syntax.Statement.Type.ShapeDef);
+    }
+
+    @Test
     public void parsesServiceAndResource() {
         String text = """
                 service Foo {

@@ -418,6 +418,16 @@ final class Parser extends SimpleParser {
             }
             last = peek();
             skip();
+            if (last == '\\' && isNl()) {
+                // An escaped line break continues the string on the next line.
+                if (is('\r')) {
+                    skip();
+                }
+                if (is('\n')) {
+                    skip();
+                }
+                last = '\n';
+            }
         }
 
         Syntax.Node.Err err = new Syntax.Node.Err("unclosed string literal");
