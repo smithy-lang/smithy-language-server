@@ -21,6 +21,7 @@ import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
+import software.amazon.smithy.build.model.MavenConfig;
 import software.amazon.smithy.lsp.document.Document;
 import software.amazon.smithy.lsp.protocol.LspAdapter;
 import software.amazon.smithy.model.Model;
@@ -146,6 +147,13 @@ public final class Project {
 
     ProjectConfig config() {
         return config;
+    }
+
+    /**
+     * @return The Maven configuration this project resolved its dependencies with
+     */
+    public MavenConfig mavenConfig() {
+        return config.maven();
     }
 
     public List<ValidationEvent> configEvents() {

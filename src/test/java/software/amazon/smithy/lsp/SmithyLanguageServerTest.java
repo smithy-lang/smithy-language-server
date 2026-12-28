@@ -33,7 +33,13 @@ import static software.amazon.smithy.lsp.document.DocumentTest.safeString;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
+import com.sun.net.httpserver.HttpServer;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -46,6 +52,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.jar.JarOutputStream;
+import java.util.zip.ZipEntry;
 import org.eclipse.lsp4j.CompletionItem;
 import org.eclipse.lsp4j.CompletionParams;
 import org.eclipse.lsp4j.DeclarationParams;
@@ -3990,6 +3999,469 @@ public class SmithyLanguageServerTest {
         assertThat(client.logged.stream().map(MessageParams::getMessage).toList(), hasItem(allOf(
                 containsString("Failed to load Smithy projects"),
                 containsString("Dependency resolution failed"))));
+    }
+
+    @Test
+    public void retriesDependencyResolutionOnSaveOnlyAfterCooldown() throws Exception {
+        int port = freePort();
+        TestWorkspace workspace = dependencyRetryWorkspace(port);
+        String uri = workspace.getUri("main.smithy");
+        AtomicLong nanoTime = new AtomicLong();
+        StubClient client = new StubClient();
+        withMavenCache(() -> {
+            SmithyLanguageServer server = initWithNanoTime(workspace, client, nanoTime);
+            server.didOpen(RequestBuilders.didOpen().uri(uri).text(DEPENDENCY_RETRY_MODEL).build());
+            HttpServer repository = startMavenRepository(port);
+            try {
+                nanoTime.set(seconds(30) - 1);
+                server.didSave(RequestBuilders.didSave().uri(uri).build());
+                server.getState().lifecycleTasks().waitForAllTasks();
+                assertThat(server.getState().findProjectAndFile(uri).project().modelResult(),
+                        hasValue(not(hasShapeWithId("com.example#retried"))));
+
+                client.clear();
+                nanoTime.set(seconds(30));
+                server.didSave(RequestBuilders.didSave().uri(uri).build());
+                server.getState().lifecycleTasks().waitForAllTasks();
+                assertThat(server.getState().findProjectAndFile(uri).project().modelResult(),
+                        hasValue(hasShapeWithId("com.example#retried")));
+                assertThat(client.logged.stream().map(MessageParams::getMessage).toList(),
+                        not(hasItem(containsString("Failed to load Smithy projects"))));
+                assertThat(lastDiagnostics(client, uri), empty());
+            } finally {
+                repository.stop(0);
+            }
+        });
+    }
+
+    @Test
+    public void retriesDependencyResolutionOnOpenAfterCooldown() throws Exception {
+        int port = freePort();
+        TestWorkspace workspace = dependencyRetryWorkspace(port);
+        String uri = workspace.getUri("main.smithy");
+        AtomicLong nanoTime = new AtomicLong();
+        StubClient client = new StubClient();
+        withMavenCache(() -> {
+            SmithyLanguageServer server = initWithNanoTime(workspace, client, nanoTime);
+            client.clear();
+            nanoTime.set(seconds(30));
+            server.didOpen(RequestBuilders.didOpen().uri(uri).text(DEPENDENCY_RETRY_MODEL).build());
+            assertThat(client.logged.stream().map(MessageParams::getMessage).toList(), hasItem(allOf(
+                    containsString("Failed to load Smithy projects"),
+                    containsString("Dependency resolution failed"))));
+            server.didClose(RequestBuilders.didClose().uri(uri).build());
+            HttpServer repository = startMavenRepository(port);
+            try {
+                nanoTime.set(seconds(90) - 1);
+                server.didOpen(RequestBuilders.didOpen().uri(uri).text(DEPENDENCY_RETRY_MODEL).build());
+                server.getState().lifecycleTasks().waitForAllTasks();
+                assertThat(server.getState().findProjectAndFile(uri).project().modelResult(),
+                        hasValue(not(hasShapeWithId("com.example#retried"))));
+                server.didClose(RequestBuilders.didClose().uri(uri).build());
+
+                client.clear();
+                nanoTime.set(seconds(90));
+                server.didOpen(RequestBuilders.didOpen().uri(uri).text(DEPENDENCY_RETRY_MODEL).build());
+                server.getState().lifecycleTasks().waitForAllTasks();
+                assertThat(server.getState().findProjectAndFile(uri).project().modelResult(),
+                        hasValue(hasShapeWithId("com.example#retried")));
+                assertThat(client.logged.stream().map(MessageParams::getMessage).toList(),
+                        not(hasItem(containsString("Failed to load Smithy projects"))));
+                assertThat(lastDiagnostics(client, uri), empty());
+            } finally {
+                repository.stop(0);
+            }
+        });
+    }
+
+    @Test
+    public void retriesDependencyResolutionOnlyAfterCooldownWhenReloadThrows() throws Exception {
+        int port = freePort();
+        TestWorkspace workspace = TestWorkspace.builder()
+                .withSourceFile("main.smithy", DEPENDENCY_RETRY_MODEL)
+                .withSourceFile("other.smithy", """
+                        $version: "2"
+                        namespace com.foo
+                        string Other
+                        """)
+                .withConfig(SmithyBuildConfig.builder()
+                        .version("1")
+                        .sources(List.of("main.smithy", "other.smithy"))
+                        .maven(MavenConfig.builder()
+                                .repositories(Set.of(MavenRepository.builder()
+                                        .url("http://localhost:" + port + "/")
+                                        .build()))
+                                .dependencies(List.of("com.example:retried:1.0.0"))
+                                .build())
+                        .build())
+                .build();
+        String uri = workspace.getUri("main.smithy");
+        File otherFile = workspace.getRoot().resolve("other.smithy").toFile();
+        AtomicLong nanoTime = new AtomicLong();
+        StubClient client = new StubClient();
+        withMavenCache(() -> {
+            SmithyLanguageServer server = initWithNanoTime(workspace, client, nanoTime);
+            server.didOpen(RequestBuilders.didOpen().uri(uri).text(DEPENDENCY_RETRY_MODEL).build());
+            assertSaveRetriesDependencyResolution(server, client, uri, nanoTime, seconds(30));
+            try {
+                assumeTrue(otherFile.setReadable(false), "Can't make files unreadable on this file system");
+                client.clear();
+                nanoTime.set(seconds(90));
+                server.didSave(RequestBuilders.didSave().uri(uri).build());
+                assertThat(client.logged.stream().map(MessageParams::getMessage).toList(), hasItem(allOf(
+                        containsString("Failed to load Smithy projects"),
+                        containsString("AccessDeniedException"))));
+            } finally {
+                otherFile.setReadable(true);
+            }
+            HttpServer repository = startMavenRepository(port);
+            try {
+                nanoTime.set(seconds(210) - 1);
+                server.didSave(RequestBuilders.didSave().uri(uri).build());
+                server.getState().lifecycleTasks().waitForAllTasks();
+                assertThat(server.getState().findProjectAndFile(uri).project().modelResult(),
+                        hasValue(not(hasShapeWithId("com.example#retried"))));
+
+                nanoTime.set(seconds(210));
+                server.didSave(RequestBuilders.didSave().uri(uri).build());
+                server.getState().lifecycleTasks().waitForAllTasks();
+                assertThat(server.getState().findProjectAndFile(uri).project().modelResult(),
+                        hasValue(hasShapeWithId("com.example#retried")));
+            } finally {
+                repository.stop(0);
+            }
+        });
+    }
+
+    @Test
+    public void retriesDependencyResolutionAfterLongerCooldownWhenRetryFails() throws Exception {
+        int port = freePort();
+        TestWorkspace workspace = dependencyRetryWorkspace(port);
+        String uri = workspace.getUri("main.smithy");
+        AtomicLong nanoTime = new AtomicLong();
+        StubClient client = new StubClient();
+        withMavenCache(() -> {
+            SmithyLanguageServer server = initWithNanoTime(workspace, client, nanoTime);
+            server.didOpen(RequestBuilders.didOpen().uri(uri).text(DEPENDENCY_RETRY_MODEL).build());
+            assertSaveRetriesDependencyResolution(server, client, uri, nanoTime, seconds(30));
+            HttpServer repository = startMavenRepository(port);
+            try {
+                nanoTime.set(seconds(90) - 1);
+                server.didSave(RequestBuilders.didSave().uri(uri).build());
+                server.getState().lifecycleTasks().waitForAllTasks();
+                assertThat(server.getState().findProjectAndFile(uri).project().modelResult(),
+                        hasValue(not(hasShapeWithId("com.example#retried"))));
+
+                nanoTime.set(seconds(90));
+                server.didSave(RequestBuilders.didSave().uri(uri).build());
+                server.getState().lifecycleTasks().waitForAllTasks();
+                assertThat(server.getState().findProjectAndFile(uri).project().modelResult(),
+                        hasValue(hasShapeWithId("com.example#retried")));
+            } finally {
+                repository.stop(0);
+            }
+        });
+    }
+
+    @Test
+    public void retriesDependencyResolutionAtMostEveryTenMinutes() throws Exception {
+        int port = freePort();
+        TestWorkspace workspace = dependencyRetryWorkspace(port);
+        String uri = workspace.getUri("main.smithy");
+        AtomicLong nanoTime = new AtomicLong();
+        StubClient client = new StubClient();
+        withMavenCache(() -> {
+            SmithyLanguageServer server = initWithNanoTime(workspace, client, nanoTime);
+            server.didOpen(RequestBuilders.didOpen().uri(uri).text(DEPENDENCY_RETRY_MODEL).build());
+            // Cooldowns of 30 seconds, then 1, 2, 4, 8 and 10 minutes
+            for (long retryAt : List.of(30L, 90L, 210L, 450L, 930L, 1530L)) {
+                assertSaveRetriesDependencyResolution(server, client, uri, nanoTime, seconds(retryAt));
+            }
+            HttpServer repository = startMavenRepository(port);
+            try {
+                nanoTime.set(seconds(2130) - 1);
+                server.didSave(RequestBuilders.didSave().uri(uri).build());
+                server.getState().lifecycleTasks().waitForAllTasks();
+                assertThat(server.getState().findProjectAndFile(uri).project().modelResult(),
+                        hasValue(not(hasShapeWithId("com.example#retried"))));
+
+                nanoTime.set(seconds(2130));
+                server.didSave(RequestBuilders.didSave().uri(uri).build());
+                server.getState().lifecycleTasks().waitForAllTasks();
+                assertThat(server.getState().findProjectAndFile(uri).project().modelResult(),
+                        hasValue(hasShapeWithId("com.example#retried")));
+            } finally {
+                repository.stop(0);
+            }
+        });
+    }
+
+    @Test
+    public void failedBuildFileReloadRestartsDependencyRetryCooldownWithoutDoubling() throws Exception {
+        int port = freePort();
+        TestWorkspace workspace = dependencyRetryWorkspace(port);
+        String uri = workspace.getUri("main.smithy");
+        String buildFileUri = workspace.getUri("smithy-build.json");
+        AtomicLong nanoTime = new AtomicLong();
+        StubClient client = new StubClient();
+        withMavenCache(() -> {
+            SmithyLanguageServer server = initWithNanoTime(workspace, client, nanoTime);
+            server.didOpen(RequestBuilders.didOpen().uri(uri).text(DEPENDENCY_RETRY_MODEL).build());
+            server.didOpen(RequestBuilders.didOpen()
+                    .uri(buildFileUri)
+                    .text(Files.readString(workspace.getRoot().resolve("smithy-build.json")))
+                    .build());
+            client.clear();
+            nanoTime.set(seconds(10));
+            server.didSave(RequestBuilders.didSave().uri(buildFileUri).build());
+            assertThat(client.logged.stream().map(MessageParams::getMessage).toList(), hasItem(allOf(
+                    containsString("Failed to load Smithy projects"),
+                    containsString("Dependency resolution failed"))));
+            HttpServer repository = startMavenRepository(port);
+            try {
+                nanoTime.set(seconds(40) - 1);
+                server.didSave(RequestBuilders.didSave().uri(uri).build());
+                server.getState().lifecycleTasks().waitForAllTasks();
+                assertThat(server.getState().findProjectAndFile(uri).project().modelResult(),
+                        hasValue(not(hasShapeWithId("com.example#retried"))));
+
+                nanoTime.set(seconds(40));
+                server.didSave(RequestBuilders.didSave().uri(uri).build());
+                server.getState().lifecycleTasks().waitForAllTasks();
+                assertThat(server.getState().findProjectAndFile(uri).project().modelResult(),
+                        hasValue(hasShapeWithId("com.example#retried")));
+            } finally {
+                repository.stop(0);
+            }
+        });
+    }
+
+    @Test
+    public void failedReloadWithChangedMavenConfigRestartsDependencyRetryBackoff() throws Exception {
+        int port = freePort();
+        int newPort = freePort();
+        TestWorkspace workspace = dependencyRetryWorkspace(port);
+        String uri = workspace.getUri("main.smithy");
+        AtomicLong nanoTime = new AtomicLong();
+        StubClient client = new StubClient();
+        withMavenCache(() -> {
+            SmithyLanguageServer server = initWithNanoTime(workspace, client, nanoTime);
+            server.didOpen(RequestBuilders.didOpen().uri(uri).text(DEPENDENCY_RETRY_MODEL).build());
+            assertSaveRetriesDependencyResolution(server, client, uri, nanoTime, seconds(30));
+            assertSaveRetriesDependencyResolution(server, client, uri, nanoTime, seconds(90));
+            nanoTime.set(seconds(100));
+            saveDependencyRetryBuildFile(server, workspace, client, "\"main.smithy\"", newPort);
+            HttpServer repository = startMavenRepository(newPort);
+            try {
+                nanoTime.set(seconds(130) - 1);
+                server.didSave(RequestBuilders.didSave().uri(uri).build());
+                server.getState().lifecycleTasks().waitForAllTasks();
+                assertThat(server.getState().findProjectAndFile(uri).project().modelResult(),
+                        hasValue(not(hasShapeWithId("com.example#retried"))));
+
+                nanoTime.set(seconds(130));
+                server.didSave(RequestBuilders.didSave().uri(uri).build());
+                server.getState().lifecycleTasks().waitForAllTasks();
+                assertThat(server.getState().findProjectAndFile(uri).project().modelResult(),
+                        hasValue(hasShapeWithId("com.example#retried")));
+            } finally {
+                repository.stop(0);
+            }
+        });
+    }
+
+    @Test
+    public void failedReloadWithSameMavenConfigKeepsDependencyRetryBackoff() throws Exception {
+        int port = freePort();
+        TestWorkspace workspace = dependencyRetryWorkspace(port);
+        String uri = workspace.getUri("main.smithy");
+        AtomicLong nanoTime = new AtomicLong();
+        StubClient client = new StubClient();
+        withMavenCache(() -> {
+            SmithyLanguageServer server = initWithNanoTime(workspace, client, nanoTime);
+            server.didOpen(RequestBuilders.didOpen().uri(uri).text(DEPENDENCY_RETRY_MODEL).build());
+            assertSaveRetriesDependencyResolution(server, client, uri, nanoTime, seconds(30));
+            assertSaveRetriesDependencyResolution(server, client, uri, nanoTime, seconds(90));
+            nanoTime.set(seconds(100));
+            saveDependencyRetryBuildFile(server, workspace, client, "\".\"", port);
+            HttpServer repository = startMavenRepository(port);
+            try {
+                nanoTime.set(seconds(220) - 1);
+                server.didSave(RequestBuilders.didSave().uri(uri).build());
+                server.getState().lifecycleTasks().waitForAllTasks();
+                assertThat(server.getState().findProjectAndFile(uri).project().modelResult(),
+                        hasValue(not(hasShapeWithId("com.example#retried"))));
+
+                nanoTime.set(seconds(220));
+                server.didSave(RequestBuilders.didSave().uri(uri).build());
+                server.getState().lifecycleTasks().waitForAllTasks();
+                assertThat(server.getState().findProjectAndFile(uri).project().modelResult(),
+                        hasValue(hasShapeWithId("com.example#retried")));
+            } finally {
+                repository.stop(0);
+            }
+        });
+    }
+
+    // Saves smithy-build.json with the given source and repository port, which nothing listens on yet
+    private static void saveDependencyRetryBuildFile(
+            SmithyLanguageServer server,
+            TestWorkspace workspace,
+            StubClient client,
+            String source,
+            int port
+    ) throws IOException {
+        String text = """
+                {
+                    "version": "1.0",
+                    "sources": [%s],
+                    "maven": {
+                        "dependencies": ["com.example:retried:1.0.0"],
+                        "repositories": [{"url": "http://localhost:%d/"}]
+                    }
+                }
+                """.formatted(source, port);
+        Files.writeString(workspace.getRoot().resolve("smithy-build.json"), text);
+        String buildFileUri = workspace.getUri("smithy-build.json");
+        server.didOpen(RequestBuilders.didOpen().uri(buildFileUri).text(text).build());
+        client.clear();
+        server.didSave(RequestBuilders.didSave().uri(buildFileUri).build());
+        assertThat(client.logged.stream().map(MessageParams::getMessage).toList(), hasItem(allOf(
+                containsString("Failed to load Smithy projects"),
+                containsString("Dependency resolution failed"))));
+    }
+
+    // Checks that a save 1 ns before retryAt doesn't retry, and a save at retryAt retries and fails
+    private static void assertSaveRetriesDependencyResolution(
+            SmithyLanguageServer server,
+            StubClient client,
+            String uri,
+            AtomicLong nanoTime,
+            long retryAt
+    ) {
+        client.clear();
+        nanoTime.set(retryAt - 1);
+        server.didSave(RequestBuilders.didSave().uri(uri).build());
+        assertThat(client.logged.stream().map(MessageParams::getMessage).toList(),
+                not(hasItem(containsString("Failed to load Smithy projects"))));
+
+        nanoTime.set(retryAt);
+        server.didSave(RequestBuilders.didSave().uri(uri).build());
+        assertThat(client.logged.stream().map(MessageParams::getMessage).toList(), hasItem(allOf(
+                containsString("Failed to load Smithy projects"),
+                containsString("Dependency resolution failed"))));
+    }
+
+    private static long seconds(long seconds) {
+        return TimeUnit.SECONDS.toNanos(seconds);
+    }
+
+    private static final String DEPENDENCY_RETRY_MODEL = safeString("""
+            $version: "2"
+            namespace com.foo
+            use com.example#retried
+            @retried
+            string Foo
+            """);
+
+    private static TestWorkspace dependencyRetryWorkspace(int port) {
+        return TestWorkspace.builder()
+                .withSourceFile("main.smithy", DEPENDENCY_RETRY_MODEL)
+                .withConfig(SmithyBuildConfig.builder()
+                        .version("1")
+                        .sources(List.of("main.smithy"))
+                        .maven(MavenConfig.builder()
+                                .repositories(Set.of(MavenRepository.builder()
+                                        .url("http://localhost:" + port + "/")
+                                        .build()))
+                                .dependencies(List.of("com.example:retried:1.0.0"))
+                                .build())
+                        .build())
+                .build();
+    }
+
+    private static SmithyLanguageServer initWithNanoTime(
+            TestWorkspace workspace,
+            StubClient client,
+            AtomicLong nanoTime
+    ) throws Exception {
+        SmithyLanguageServer server = new SmithyLanguageServer(new ServerState(nanoTime::get));
+        server.connect(client);
+        server.initialize(RequestBuilders.initialize()
+                .workspaceFolder(workspace.getRoot().toUri().toString(), workspace.getName())
+                .build())
+                .get();
+        // Nothing listens on the port yet, so the first load fails to resolve the dependency
+        assertThat(client.logged.stream().map(MessageParams::getMessage).toList(), hasItem(allOf(
+                containsString("Failed to load Smithy projects"),
+                containsString("Dependency resolution failed"))));
+        return server;
+    }
+
+    private interface ThrowingRunnable {
+        void run() throws Exception;
+    }
+
+    // Resolves into an empty cache, so the dependency isn't already cached in ~/.m2
+    private static void withMavenCache(ThrowingRunnable runnable) throws Exception {
+        String property = "SMITHY_MAVEN_CACHE";
+        Path cache = Files.createTempDirectory("maven-cache");
+        String previous = System.setProperty(property, cache.toString());
+        try {
+            runnable.run();
+        } finally {
+            if (previous == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, previous);
+            }
+        }
+    }
+
+    private static int freePort() throws IOException {
+        try (ServerSocket socket = new ServerSocket(0)) {
+            return socket.getLocalPort();
+        }
+    }
+
+    // Serves com.example:retried:1.0.0, a jar with a Smithy model that defines the com.example#retried trait
+    private static HttpServer startMavenRepository(int port) throws IOException {
+        String pom = """
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                    <modelVersion>4.0.0</modelVersion>
+                    <groupId>com.example</groupId>
+                    <artifactId>retried</artifactId>
+                    <version>1.0.0</version>
+                </project>
+                """;
+        ByteArrayOutputStream jar = new ByteArrayOutputStream();
+        try (JarOutputStream out = new JarOutputStream(jar)) {
+            out.putNextEntry(new ZipEntry("META-INF/smithy/manifest"));
+            out.write("retried.smithy\n".getBytes(StandardCharsets.UTF_8));
+            out.putNextEntry(new ZipEntry("META-INF/smithy/retried.smithy"));
+            out.write("""
+                    $version: "2"
+                    namespace com.example
+                    @trait
+                    structure retried {}
+                    """.getBytes(StandardCharsets.UTF_8));
+        }
+        Map<String, byte[]> files = Map.of(
+                "/com/example/retried/1.0.0/retried-1.0.0.pom", pom.getBytes(StandardCharsets.UTF_8),
+                "/com/example/retried/1.0.0/retried-1.0.0.jar", jar.toByteArray());
+        HttpServer server = HttpServer.create(new InetSocketAddress("localhost", port), 0);
+        server.createContext("/", exchange -> {
+            byte[] body = files.get(exchange.getRequestURI().getPath());
+            if (body == null) {
+                exchange.sendResponseHeaders(404, -1);
+            } else {
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+            exchange.close();
+        });
+        server.start();
+        return server;
     }
 
     public static SmithyLanguageServer initFromWorkspace(TestWorkspace workspace) {

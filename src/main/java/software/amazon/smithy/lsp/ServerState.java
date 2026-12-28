@@ -17,9 +17,12 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 import java.util.logging.Logger;
 import org.eclipse.lsp4j.FileEvent;
 import org.eclipse.lsp4j.WorkspaceFolder;
+import software.amazon.smithy.build.model.MavenConfig;
 import software.amazon.smithy.lsp.document.Document;
 import software.amazon.smithy.lsp.project.Project;
 import software.amazon.smithy.lsp.project.ProjectAndFile;
@@ -35,20 +38,30 @@ import software.amazon.smithy.utils.IoUtils;
  */
 public final class ServerState implements ManagedFiles {
     private static final Logger LOGGER = Logger.getLogger(ServerState.class.getName());
+    private static final long INITIAL_DEPENDENCY_RESOLUTION_RETRY_COOLDOWN_NANOS = TimeUnit.SECONDS.toNanos(30);
+    private static final long MAX_DEPENDENCY_RESOLUTION_RETRY_COOLDOWN_NANOS = TimeUnit.MINUTES.toNanos(10);
 
     private final Map<String, Project> projects;
     private final Set<Path> workspacePaths;
     private final Set<String> managedUris;
     private final FileTasks lifecycleTasks;
+    private final Map<String, DependencyResolutionFailure> dependencyResolutionFailures;
+    private final LongSupplier nanoTime;
 
     /**
      * Create a new, empty server state.
      */
     public ServerState() {
+        this(System::nanoTime);
+    }
+
+    ServerState(LongSupplier nanoTime) {
         this.projects = new HashMap<>();
         this.workspacePaths = new HashSet<>();
         this.managedUris = new HashSet<>();
         this.lifecycleTasks = new FileTasks();
+        this.dependencyResolutionFailures = new HashMap<>();
+        this.nanoTime = nanoTime;
     }
 
     /**
@@ -221,21 +234,74 @@ public final class ServerState implements ManagedFiles {
             }
 
             LOGGER.finest("Initialized project at " + root);
-            return updatedProject.configEvents().stream()
+            List<Exception> errors = updatedProject.configEvents().stream()
                     .filter(event -> event.getId().equals("DependencyResolver"))
                     .map(ValidationEvent::getMessage)
                     .distinct()
                     .map(message -> (Exception) new RuntimeException(message))
                     .toList();
+            if (errors.isEmpty()) {
+                dependencyResolutionFailures.remove(projectName);
+            } else {
+                // Retries of a different Maven config don't say anything about this one
+                MavenConfig maven = updatedProject.mavenConfig();
+                DependencyResolutionFailure previous = dependencyResolutionFailures.get(projectName);
+                int failedRetries = previous != null && previous.maven().equals(maven)
+                        ? previous.failedRetries()
+                        : 0;
+                dependencyResolutionFailures.put(projectName,
+                        new DependencyResolutionFailure(nanoTime.getAsLong(), failedRetries, maven));
+            }
+            return errors;
         } catch (Exception e) {
             LOGGER.severe("Failed to load project at " + root);
 
             // If we overwrite an existing project with an empty one, we lose track of the state of tracked
             // files. Instead, we will just keep the original project before the reload failure.
             projects.computeIfAbsent(projectName, ignored -> Project.empty(root));
+            dependencyResolutionFailures.computeIfPresent(projectName, (name, failure) ->
+                    new DependencyResolutionFailure(nanoTime.getAsLong(), failure.failedRetries(), failure.maven()));
 
             return List.of(e);
         }
+    }
+
+    /**
+     * Whether to reload a project because its last load failed to resolve Maven dependencies,
+     * for example because a repository wasn't reachable. Each failed attempt can block the
+     * server for as long as the repository takes to time out, so a project isn't retried until
+     * a cooldown after the last failed attempt finished. The cooldown starts at 30 seconds, and
+     * doubles with each failed retry, up to 10 minutes.
+     *
+     * @param project The project to check.
+     * @return Whether to reload the project.
+     */
+    boolean shouldRetryDependencyResolution(Project project) {
+        String projectName = project.root().toString();
+        DependencyResolutionFailure failure = dependencyResolutionFailures.get(projectName);
+        if (failure == null || projects.get(projectName) != project) {
+            return false;
+        }
+        long cooldown = INITIAL_DEPENDENCY_RESOLUTION_RETRY_COOLDOWN_NANOS;
+        for (int i = 0; i < failure.failedRetries() && cooldown < MAX_DEPENDENCY_RESOLUTION_RETRY_COOLDOWN_NANOS; i++) {
+            cooldown *= 2;
+        }
+        cooldown = Math.min(cooldown, MAX_DEPENDENCY_RESOLUTION_RETRY_COOLDOWN_NANOS);
+        return nanoTime.getAsLong() - failure.finishedAt() >= cooldown;
+    }
+
+    /**
+     * Reloads a project that {@link #shouldRetryDependencyResolution} says to retry. Unlike other
+     * reloads, like after a build file changes, a failed retry makes the next cooldown longer.
+     *
+     * @param project The project to reload.
+     * @return The errors from loading the project.
+     */
+    List<Exception> retryDependencyResolution(Project project) {
+        List<Exception> errors = tryInitProject(project.root());
+        dependencyResolutionFailures.computeIfPresent(project.root().toString(), (name, failure) ->
+                new DependencyResolutionFailure(failure.finishedAt(), failure.failedRetries() + 1, failure.maven()));
+        return errors;
     }
 
     List<Exception> loadWorkspace(WorkspaceFolder workspaceFolder) {
@@ -355,5 +421,10 @@ public final class ServerState implements ManagedFiles {
     private void createDetachedProject(String uri, String text) {
         Project project = ProjectLoader.loadDetached(uri, text);
         projects.put(uri, project);
+    }
+
+    // When a project's last load that failed to resolve Maven dependencies finished, how many
+    // retries of it in a row failed, and the Maven config they failed with
+    private record DependencyResolutionFailure(long finishedAt, int failedRetries, MavenConfig maven) {
     }
 }
