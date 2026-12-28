@@ -418,14 +418,7 @@ final class Parser extends SimpleParser {
                 if (isJson && isNl()) {
                     break;
                 }
-                if (is('\r')) {
-                    skip();
-                    if (is('\n')) {
-                        skip();
-                    }
-                } else if (!eof()) {
-                    skip();
-                }
+                skip();
                 continue;
             }
             if (is('"')) {
