@@ -35,7 +35,7 @@ public record ReferencesHandler(Project project, IdlFile idlFile) {
 
     record Config(DocumentId id, Shape shape, Model model, IdlFile definitionFile) {
         static Config create(Project project, IdlFile idlFile, Position position) {
-            DocumentId id = idlFile.document().copyDocumentId(position);
+            DocumentId id = ShapeSearch.copyDocumentId(idlFile, position);
             if (id == null || id.idSlice().isEmpty()) {
                 throw notSupported();
             }

@@ -292,6 +292,46 @@ public class ReferencesHandlerTest {
     }
 
     @Test
+    public void referencesFromEscapedStringIdRef() {
+        var twp = TextWithPositions.from("""
+                $version: "2"
+                namespace com.foo
+                @trait
+                structure myTrait {
+                    @idRef
+                    ref: String
+                }
+                @myTrait(ref: "%com.foo#%F%\\%u006F%o")
+                structure A {}
+                @myTrait(ref: "com.foo#%F%\\%u006F%o$bar")
+                structure B {}
+                @myTrait(ref: "c%\\%u006Fm.foo#%Foo")
+                structure C {}
+                structure Foo {
+                    bar: String
+                }
+                """);
+        TestWorkspace workspace = TestWorkspace.singleModel(twp.text());
+        Project project = ProjectTest.load(workspace.getRoot());
+        String uri = workspace.getUri("main.smithy");
+        IdlFile idlFile = (IdlFile) project.getProjectFile(uri);
+        for (Position position : twp.positions()) {
+            ReferenceParams params = RequestBuilders.positionRequest()
+                    .uri(uri)
+                    .position(position)
+                    .buildReference();
+            var ranges = new ReferencesHandler(project, idlFile).handle(params).stream()
+                    .map(Location::getRange)
+                    .toList();
+            assertThat(ranges, containsInAnyOrder(
+                    new Range(new Position(7, 15), new Position(7, 31)),
+                    new Range(new Position(9, 15), new Position(9, 31)),
+                    new Range(new Position(11, 15), new Position(11, 31)),
+                    new Range(new Position(13, 10), new Position(13, 13))));
+        }
+    }
+
+    @Test
     public void inlineIoReferences() {
         // No refs on the actual inline shape def. It isn't named in the text, so
         // don't consider it a ref.

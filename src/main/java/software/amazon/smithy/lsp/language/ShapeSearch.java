@@ -5,11 +5,15 @@
 
 package software.amazon.smithy.lsp.language;
 
+import java.nio.CharBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import org.eclipse.lsp4j.Position;
+import software.amazon.smithy.lsp.document.Document;
 import software.amazon.smithy.lsp.document.DocumentId;
 import software.amazon.smithy.lsp.document.DocumentImports;
+import software.amazon.smithy.lsp.project.IdlFile;
 import software.amazon.smithy.lsp.project.SmithyFile;
 import software.amazon.smithy.lsp.syntax.NodeCursor;
 import software.amazon.smithy.lsp.syntax.StatementView;
@@ -29,6 +33,82 @@ import software.amazon.smithy.model.traits.IdRefTrait;
  */
 final class ShapeSearch {
     private ShapeSearch() {
+    }
+
+    /**
+     * Like {@link Document#copyDocumentId(Position)}, but when {@code position}
+     * is in a quoted trait or node member value with escapes, like
+     * {@code "com.foo#F\u006Fo"}, the id is the unescaped value. The range
+     * of the id still covers the raw text.
+     *
+     * @param idlFile The file to get the id from
+     * @param position The position within the id to get
+     * @return The id at {@code position}, or {@code null} if there isn't one
+     */
+    static DocumentId copyDocumentId(IdlFile idlFile, Position position) {
+        Document document = idlFile.document();
+        int documentIndex = document.indexOfPosition(position);
+        Syntax.Node value = StatementView.createAt(idlFile.getParse(), documentIndex)
+                .map(view -> switch (view.getStatement()) {
+                    case Syntax.Statement.TraitApplication application -> application.value();
+                    case Syntax.Statement.NodeMemberDef nodeMember -> nodeMember.value();
+                    default -> null;
+                })
+                .orElse(null);
+        Syntax.Node.Str str = findStr(value, documentIndex);
+        if (str == null || str.type() != Syntax.Node.Type.Str) {
+            return document.copyDocumentId(position);
+        }
+        String raw = str.stringValue();
+        // A string that is the trait's whole value starts at the trait's '(', so find its opening quote.
+        int start = document.nextIndexOf("\"", str.start()) + 1;
+        int end = start + raw.length();
+        if (raw.indexOf('\\') < 0 || documentIndex < start || documentIndex >= end
+                || !raw.equals(document.copySpan(start, end))) {
+            return document.copyDocumentId(position);
+        }
+        String unescaped = References.unescapeIdRef(raw);
+        if (unescaped == null) {
+            return document.copyDocumentId(position);
+        }
+
+        // Like Document#copyDocumentId, the id ends at '$' unless the position is after it.
+        DocumentId.Type type = DocumentId.Type.ROOT;
+        int dollarIdx = raw.indexOf('$');
+        if (dollarIdx >= 0 && documentIndex < start + dollarIdx) {
+            unescaped = unescaped.substring(0, unescaped.indexOf('$'));
+            end = start + dollarIdx;
+        } else if (dollarIdx >= 0) {
+            type = DocumentId.Type.MEMBER;
+        }
+        return new DocumentId(type, CharBuffer.wrap(unescaped), document.rangeBetween(start, end));
+    }
+
+    private static Syntax.Node.Str findStr(Syntax.Node node, int documentIndex) {
+        return switch (node) {
+            case Syntax.Node.Obj obj -> findStr(obj.kvps(), documentIndex);
+            case Syntax.Node.Kvps kvps -> {
+                for (var kvp : kvps.kvps()) {
+                    if (kvp.key().isIn(documentIndex)) {
+                        yield kvp.key();
+                    }
+                    if (kvp.value() != null && kvp.value().isIn(documentIndex)) {
+                        yield findStr(kvp.value(), documentIndex);
+                    }
+                }
+                yield null;
+            }
+            case Syntax.Node.Arr arr -> {
+                for (var elem : arr.elements()) {
+                    if (elem.isIn(documentIndex)) {
+                        yield findStr(elem, documentIndex);
+                    }
+                }
+                yield null;
+            }
+            case Syntax.Node.Str str when str.isIn(documentIndex) -> str;
+            case null, default -> null;
+        };
     }
 
     /**

@@ -37,7 +37,7 @@ public final class DefinitionHandler {
      */
     public List<Location> handle(DefinitionParams params) {
         Position position = params.getPosition();
-        DocumentId id = smithyFile.document().copyDocumentId(position);
+        DocumentId id = ShapeSearch.copyDocumentId(smithyFile, position);
         if (id == null || id.idSlice().isEmpty()) {
             return Collections.emptyList();
         }
