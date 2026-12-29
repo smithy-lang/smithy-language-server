@@ -3543,6 +3543,26 @@ public class SmithyLanguageServerTest {
     }
 
     @Test
+    public void removesProjectWhoseFirstLoadFailedWhenWorkspaceIsRemoved() {
+        TestWorkspace workspace = TestWorkspace.singleModel("namespace com.foo\n");
+        File buildFile = workspace.getRoot().resolve("smithy-build.json").toFile();
+        SmithyLanguageServer server;
+        try {
+            assumeTrue(buildFile.setReadable(false), "Can't make files unreadable on this file system");
+            server = initFromWorkspace(workspace);
+        } finally {
+            buildFile.setReadable(true);
+        }
+        assertThat(server.getState().findProjectByRoot(workspace.getName()).type(), equalTo(Project.Type.EMPTY));
+
+        server.didChangeWorkspaceFolders(RequestBuilders.didChangeWorkspaceFolders()
+                .removed(workspace.getRoot().toUri().toString(), workspace.getName())
+                .build());
+
+        assertThat(server.getState().findProjectByRoot(workspace.getName()), nullValue());
+    }
+
+    @Test
     public void openFileWithEncodedUriJoinsProjectWhoseFirstLoadFailedWithUnsavedChangesWhenBuildFileIsFixed() throws Exception {
         String mainModel = """
                 $version: "2"
