@@ -9,14 +9,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Stream;
 import org.eclipse.lsp4j.CompletionItem;
 import org.eclipse.lsp4j.CompletionItemKind;
 import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.TextEdit;
 import org.eclipse.lsp4j.jsonrpc.messages.Either;
 import software.amazon.smithy.lsp.project.IdlFile;
-import software.amazon.smithy.lsp.util.StreamUtils;
+import software.amazon.smithy.lsp.project.SmithyFile;
 
 /**
  * Maps simple {@link CompletionCandidates} to {@link CompletionItem}s.
@@ -48,25 +47,45 @@ record SimpleCompleter(CompleterContext context, Mapper mapper) {
             case CompletionCandidates.Constant(var value)
                     when !value.isEmpty() && matcher.testConstant(value) -> List.of(mapper.constant(value));
 
-            case CompletionCandidates.Literals(var literals) -> literals.stream()
-                    .filter(matcher::testLiteral)
-                    .map(mapper::literal)
-                    .toList();
+            case CompletionCandidates.Literals(var literals) -> {
+                List<CompletionItem> completionItems = new ArrayList<>();
+                for (String candidate : literals) {
+                    if (matcher.testLiteral(candidate)) {
+                        completionItems.add(mapper.literal(candidate));
+                    }
+                }
+                yield completionItems;
+            }
 
-            case CompletionCandidates.Labeled(var labeled) -> labeled.entrySet().stream()
-                    .filter(matcher::testLabeled)
-                    .map(mapper::labeled)
-                    .toList();
+            case CompletionCandidates.Labeled(var labeled) -> {
+                List<CompletionItem> completionItems = new ArrayList<>();
+                for (Map.Entry<String, String> candidate : labeled.entrySet()) {
+                    if (matcher.testLabeled(candidate)) {
+                        completionItems.add(mapper.labeled(candidate));
+                    }
+                }
+                yield completionItems;
+            }
 
-            case CompletionCandidates.Members(var members) -> members.entrySet().stream()
-                    .filter(matcher::testMember)
-                    .map(mapper::member)
-                    .toList();
+            case CompletionCandidates.Members(var members) -> {
+                List<CompletionItem> completionItems = new ArrayList<>();
+                for (Map.Entry<String, CompletionCandidates.Constant> candidate : members.entrySet()) {
+                    if (matcher.testMember(candidate)) {
+                        completionItems.add(mapper.member(candidate));
+                    }
+                }
+                yield completionItems;
+            }
 
-            case CompletionCandidates.ElidedMembers(var memberNames) -> memberNames.stream()
-                    .filter(matcher::testElided)
-                    .map(mapper::elided)
-                    .toList();
+            case CompletionCandidates.ElidedMembers(var memberNames) -> {
+                List<CompletionItem> completionItems = new ArrayList<>();
+                for (String candidate : memberNames) {
+                    if (matcher.testElided(candidate)) {
+                        completionItems.add(mapper.elided(candidate));
+                    }
+                }
+                yield completionItems;
+            }
 
             case CompletionCandidates.Custom custom -> getCompletionItems(customCandidates(custom), matcher);
 
@@ -85,22 +104,30 @@ record SimpleCompleter(CompleterContext context, Mapper mapper) {
 
     private CompletionCandidates customCandidates(CompletionCandidates.Custom custom) {
         return switch (custom) {
-            case NAMESPACE_FILTER -> new CompletionCandidates.Labeled(Stream.concat(Stream.of("*"), streamNamespaces())
-                    .collect(StreamUtils.toWrappedMap()));
+            case NAMESPACE_FILTER -> {
+                List<String> namespaceFilters = new ArrayList<>();
+                namespaceFilters.add("*");
+                namespaceFilters.addAll(getNamespaces());
+                yield new CompletionCandidates.Labeled(CompletionCandidates.toWrappedMap(namespaceFilters));
+            }
 
             case VALIDATOR_NAME -> CompletionCandidates.VALIDATOR_NAMES;
 
-            case PROJECT_NAMESPACES -> new CompletionCandidates.Literals(streamNamespaces().toList());
+            case PROJECT_NAMESPACES -> new CompletionCandidates.Literals(getNamespaces());
         };
     }
 
-    private Stream<String> streamNamespaces() {
-        return context().project().getAllSmithyFiles().stream()
-                .map(smithyFile -> switch (smithyFile) {
-                    case IdlFile idlFile -> idlFile.getParse().namespace().namespace();
-                    default -> "";
-                })
-                .filter(namespace -> !namespace.isEmpty());
+    private List<String> getNamespaces() {
+        List<String> namespaces = new ArrayList<>();
+        for (SmithyFile smithyFile : context().project().getAllSmithyFiles()) {
+            if (smithyFile instanceof IdlFile idlFile) {
+                String namespace = idlFile.getParse().namespace().namespace();
+                if (!namespace.isEmpty()) {
+                    namespaces.add(namespace);
+                }
+            }
+        }
+        return namespaces;
     }
 
     /**

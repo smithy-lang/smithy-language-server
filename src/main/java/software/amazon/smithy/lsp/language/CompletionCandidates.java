@@ -5,12 +5,11 @@
 
 package software.amazon.smithy.lsp.language;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
-import software.amazon.smithy.lsp.util.StreamUtils;
 import software.amazon.smithy.model.Model;
 import software.amazon.smithy.model.node.Node;
 import software.amazon.smithy.model.shapes.EnumShape;
@@ -42,16 +41,10 @@ sealed interface CompletionCandidates {
             "list", "map", "structure", "union",
             "service", "resource", "operation",
             "apply"));
-    Literals BUILTIN_CONTROLS = new Literals(Builtins.CONTROL.members().stream()
-            .map(member -> "$" + member.getMemberName() + ": " + defaultCandidates(member).value())
-            .toList());
-    Literals BUILTIN_METADATA = new Literals(Builtins.METADATA.members().stream()
-            .map(member -> member.getMemberName() + " = []")
-            .toList());
-    Labeled SMITHY_IDL_VERSION = new Labeled(Stream.of("1.0", "2.0")
-            .collect(StreamUtils.toWrappedMap()));
-    Labeled VALIDATOR_NAMES = new Labeled(Builtins.VALIDATOR_CONFIG_MAPPING.keySet().stream()
-            .collect(StreamUtils.toWrappedMap()));
+    Literals BUILTIN_CONTROLS = new Literals(builtinControls());
+    Literals BUILTIN_METADATA = new Literals(builtinMetadata());
+    Labeled SMITHY_IDL_VERSION = new Labeled(toWrappedMap(List.of("1.0", "2.0")));
+    Labeled VALIDATOR_NAMES = new Labeled(toWrappedMap(Builtins.VALIDATOR_CONFIG_MAPPING.keySet()));
 
     /**
      * @apiNote This purposefully does not handle {@link software.amazon.smithy.lsp.language.Builtins.BuiltinShape}
@@ -128,10 +121,13 @@ sealed interface CompletionCandidates {
      */
     static CompletionCandidates membersCandidates(Model model, Shape shape) {
         if (shape.isStructureShape() || shape.isUnionShape()) {
-            return new Members(shape.getAllMembers().entrySet().stream()
-                    .collect(StreamUtils.mappingValue(member -> model.getShape(member.getTarget())
-                            .map(CompletionCandidates::defaultCandidates)
-                            .orElse(NONE))));
+            Map<String, Constant> members = new HashMap<>();
+            for (Map.Entry<String, MemberShape> entry : shape.getAllMembers().entrySet()) {
+                members.put(entry.getKey(), model.getShape(entry.getValue().getTarget())
+                        .map(CompletionCandidates::defaultCandidates)
+                        .orElse(NONE));
+            }
+            return new Members(members);
         } else if (shape instanceof MapShape mapShape) {
             return model.getShape(mapShape.getKey().getTarget())
                     .flatMap(Shape::asEnumShape)
@@ -154,10 +150,13 @@ sealed interface CompletionCandidates {
         return switch (shape) {
             case EnumShape enumShape -> enumCandidates(enumShape);
 
-            case IntEnumShape intEnumShape -> new Labeled(intEnumShape.getEnumValues()
-                    .entrySet()
-                    .stream()
-                    .collect(Collectors.toMap(Map.Entry::getKey, entry -> entry.getValue().toString())));
+            case IntEnumShape intEnumShape -> {
+                Map<String, String> labeled = new HashMap<>();
+                for (Map.Entry<String, Integer> entry : intEnumShape.getEnumValues().entrySet()) {
+                    labeled.put(entry.getKey(), entry.getValue().toString());
+                }
+                yield new Labeled(labeled);
+            }
 
             case Shape s when s.isBooleanShape() -> BOOL;
 
@@ -166,10 +165,39 @@ sealed interface CompletionCandidates {
     }
 
     private static CompletionCandidates enumCandidates(EnumShape enumShape) {
-        return new Labeled(enumShape.getEnumValues()
-                .entrySet()
-                .stream()
-                .collect(Collectors.toMap(Map.Entry::getKey, entry -> "\"" + entry.getValue() + "\"")));
+        Map<String, String> labeled = new HashMap<>();
+        for (Map.Entry<String, String> entry : enumShape.getEnumValues().entrySet()) {
+            labeled.put(entry.getKey(), "\"" + entry.getValue() + "\"");
+        }
+        return new Labeled(labeled);
+    }
+
+    /**
+     * @param values The values to map.
+     * @return A map of each value to itself wrapped in quotes.
+     */
+    static Map<String, String> toWrappedMap(Collection<String> values) {
+        Map<String, String> wrapped = new HashMap<>();
+        for (String value : values) {
+            wrapped.put(value, "\"" + value + "\"");
+        }
+        return wrapped;
+    }
+
+    private static List<String> builtinControls() {
+        List<String> controls = new ArrayList<>();
+        for (MemberShape member : Builtins.CONTROL.members()) {
+            controls.add("$" + member.getMemberName() + ": " + defaultCandidates(member).value());
+        }
+        return List.copyOf(controls);
+    }
+
+    private static List<String> builtinMetadata() {
+        List<String> metadata = new ArrayList<>();
+        for (MemberShape member : Builtins.METADATA.members()) {
+            metadata.add(member.getMemberName() + " = []");
+        }
+        return List.copyOf(metadata);
     }
 
     private static boolean isIdRef(Shape shape, MemberShape targetOf) {

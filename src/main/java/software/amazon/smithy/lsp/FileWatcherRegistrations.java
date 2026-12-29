@@ -6,6 +6,7 @@
 package software.amazon.smithy.lsp;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -56,11 +57,14 @@ final class FileWatcherRegistrations {
      * @return The registrations to watch for Smithy file changes across all projects
      */
     static List<Registration> getSmithyFileWatcherRegistrations(Collection<Project> projects) {
-        List<FileSystemWatcher> smithyFileWatchers = projects.stream()
-                .filter(project -> project.type() == Project.Type.NORMAL)
-                .flatMap(project -> FilePatterns.getSmithyFileWatchPatterns(project).stream())
-                .map(pattern -> new FileSystemWatcher(Either.forLeft(pattern), WATCH_FILE_KIND))
-                .toList();
+        List<FileSystemWatcher> smithyFileWatchers = new ArrayList<>();
+        for (Project project : projects) {
+            if (project.type() == Project.Type.NORMAL) {
+                for (String pattern : FilePatterns.getSmithyFileWatchPatterns(project)) {
+                    smithyFileWatchers.add(new FileSystemWatcher(Either.forLeft(pattern), WATCH_FILE_KIND));
+                }
+            }
+        }
 
         return Collections.singletonList(new Registration(
                 WATCH_SMITHY_FILES_ID,
@@ -83,10 +87,11 @@ final class FileWatcherRegistrations {
      * @return The registrations to watch for build file changes across all workspaces
      */
     static List<Registration> getBuildFileWatcherRegistrations(Collection<Path> workspaceRoots) {
-        List<FileSystemWatcher> watchers = workspaceRoots.stream()
-                .map(FilePatterns::getWorkspaceBuildFilesWatchPattern)
-                .map(pattern -> new FileSystemWatcher(Either.forLeft(pattern), WATCH_BUILD_FILE_KIND))
-                .toList();
+        List<FileSystemWatcher> watchers = new ArrayList<>(workspaceRoots.size());
+        for (Path root : workspaceRoots) {
+            String pattern = FilePatterns.getWorkspaceBuildFilesWatchPattern(root);
+            watchers.add(new FileSystemWatcher(Either.forLeft(pattern), WATCH_BUILD_FILE_KIND));
+        }
 
         return Collections.singletonList(new Registration(
                 WATCH_BUILD_FILES_ID,

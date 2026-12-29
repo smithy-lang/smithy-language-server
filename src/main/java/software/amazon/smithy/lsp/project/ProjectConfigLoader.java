@@ -9,6 +9,7 @@ import java.io.File;
 import java.io.IOException;
 import java.net.MalformedURLException;
 import java.net.URL;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -23,7 +24,6 @@ import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
-import java.util.stream.Stream;
 import software.amazon.smithy.build.model.MavenConfig;
 import software.amazon.smithy.build.model.MavenRepository;
 import software.amazon.smithy.build.model.SmithyBuildConfig;
@@ -556,14 +556,16 @@ final class ProjectConfigLoader {
         }
 
         // All of this copied from smithy-build SourcesPlugin, except I changed the `accumulator` to
-        // be a Collection instead of a list.
+        // be a Collection instead of a list, and iterate with a DirectoryStream instead of a Stream.
         private static void collectDirectory(Collection<Path> accumulator, Path root, Path current) {
             try {
                 if (Files.isDirectory(current)) {
-                    try (Stream<Path> paths = Files.list(current)) {
-                        paths.filter(p -> !p.equals(current))
-                                .filter(p -> Files.isDirectory(p) || Files.isRegularFile(p))
-                                .forEach(p -> collectDirectory(accumulator, root, p));
+                    try (DirectoryStream<Path> paths = Files.newDirectoryStream(current)) {
+                        for (Path p : paths) {
+                            if (!p.equals(current) && (Files.isDirectory(p) || Files.isRegularFile(p))) {
+                                collectDirectory(accumulator, root, p);
+                            }
+                        }
                     }
                 } else if (Files.isRegularFile(current)) {
                     if (current.toString().endsWith(".jar")) {

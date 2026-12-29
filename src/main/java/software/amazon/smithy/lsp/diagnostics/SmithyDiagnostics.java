@@ -8,7 +8,6 @@ package software.amazon.smithy.lsp.diagnostics;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.stream.Collectors;
 import org.eclipse.lsp4j.Diagnostic;
 import org.eclipse.lsp4j.DiagnosticCodeDescription;
 import org.eclipse.lsp4j.DiagnosticSeverity;
@@ -63,11 +62,13 @@ public final class SmithyDiagnostics {
         String path = projectAndFile.file().path();
         EventToDiagnostic eventToDiagnostic = diagnose.getEventToDiagnostic();
 
-        List<Diagnostic> diagnostics = diagnose.getValidationEvents().stream()
-                .filter(event -> event.getSeverity().compareTo(minimumSeverity) >= 0
-                                 && event.getSourceLocation().getFilename().equals(path))
-                .map(eventToDiagnostic::toDiagnostic)
-                .collect(Collectors.toCollection(ArrayList::new));
+        List<Diagnostic> diagnostics = new ArrayList<>();
+        for (ValidationEvent event : diagnose.getValidationEvents()) {
+            if (event.getSeverity().compareTo(minimumSeverity) >= 0
+                    && event.getSourceLocation().getFilename().equals(path)) {
+                diagnostics.add(eventToDiagnostic.toDiagnostic(event));
+            }
+        }
 
         diagnose.addExtraDiagnostics(diagnostics);
 

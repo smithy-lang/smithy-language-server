@@ -9,10 +9,10 @@ import java.io.File;
 import java.nio.file.FileSystems;
 import java.nio.file.Path;
 import java.nio.file.PathMatcher;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
+import java.util.StringJoiner;
 import software.amazon.smithy.lsp.project.BuildFileType;
 import software.amazon.smithy.lsp.project.Project;
 
@@ -50,9 +50,11 @@ final class FilePatterns {
      * @return A list of glob patterns used to watch Smithy files in the given project
      */
     static List<String> getSmithyFileWatchPatterns(Project project) {
-        return Stream.concat(project.sources().stream(), project.imports().stream())
-                .map(path -> getSmithyFilePattern(path, SmithyFilePatternOptions.WATCHER))
-                .toList();
+        List<String> patterns = new ArrayList<>();
+        for (Path path : getSourcesAndImports(project)) {
+            patterns.add(getSmithyFilePattern(path, SmithyFilePatternOptions.WATCHER));
+        }
+        return patterns;
     }
 
     /**
@@ -60,10 +62,11 @@ final class FilePatterns {
      * @return A path matcher that can check if Smithy files belong to the given project
      */
     static PathMatcher getSmithyFilesPathMatcher(Project project) {
-        String pattern = Stream.concat(project.sources().stream(), project.imports().stream())
-                .map(path -> getSmithyFilePattern(path, SmithyFilePatternOptions.PATH_MATCHER))
-                .collect(Collectors.joining(","));
-        return toPathMatcher("{" + pattern + "}");
+        StringJoiner pattern = new StringJoiner(",", "{", "}");
+        for (Path path : getSourcesAndImports(project)) {
+            pattern.add(getSmithyFilePattern(path, SmithyFilePatternOptions.PATH_MATCHER));
+        }
+        return toPathMatcher(pattern.toString());
     }
 
     /**
@@ -71,10 +74,17 @@ final class FilePatterns {
      * @return A list of path matchers that match watched Smithy files in the given project
      */
     static List<PathMatcher> getSmithyFileWatchPathMatchers(Project project) {
-        return Stream.concat(project.sources().stream(), project.imports().stream())
-                .map(path -> getSmithyFilePattern(path, SmithyFilePatternOptions.ALL))
-                .map(FilePatterns::toPathMatcher)
-                .toList();
+        List<PathMatcher> matchers = new ArrayList<>();
+        for (Path path : getSourcesAndImports(project)) {
+            matchers.add(toPathMatcher(getSmithyFilePattern(path, SmithyFilePatternOptions.ALL)));
+        }
+        return matchers;
+    }
+
+    private static List<Path> getSourcesAndImports(Project project) {
+        List<Path> paths = new ArrayList<>(project.sources());
+        paths.addAll(project.imports());
+        return paths;
     }
 
     /**

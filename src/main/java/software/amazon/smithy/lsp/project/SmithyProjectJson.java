@@ -5,7 +5,10 @@
 
 package software.amazon.smithy.lsp.project;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import software.amazon.smithy.model.node.ArrayNode;
 import software.amazon.smithy.model.node.Node;
 import software.amazon.smithy.model.node.ObjectNode;
 import software.amazon.smithy.model.node.StringNode;
@@ -23,27 +26,32 @@ record SmithyProjectJson(
     static SmithyProjectJson fromNode(Node node) {
         ObjectNode objectNode = node.expectObjectNode();
 
-        List<String> sources = objectNode.getArrayMember("sources")
-                .map(arrayNode -> arrayNode.getElementsAs(StringNode.class).stream()
-                        .map(StringNode::getValue)
-                        .toList())
-                .orElse(List.of());
+        List<String> sources = getStringValues(objectNode, "sources");
 
-        List<String> imports = objectNode.getArrayMember("imports")
-                .map(arrayNode -> arrayNode.getElementsAs(StringNode.class).stream()
-                        .map(StringNode::getValue)
-                        .toList())
-                .orElse(List.of());
+        List<String> imports = getStringValues(objectNode, "imports");
 
-        List<ProjectDependency> dependencies = objectNode.getArrayMember("dependencies")
-                .map(arrayNode -> arrayNode.getElements().stream()
-                        .map(ProjectDependency::fromNode)
-                        .toList())
-                .orElse(List.of());
+        List<ProjectDependency> dependencies = new ArrayList<>();
+        Optional<ArrayNode> dependenciesNode = objectNode.getArrayMember("dependencies");
+        if (dependenciesNode.isPresent()) {
+            for (Node dependency : dependenciesNode.get().getElements()) {
+                dependencies.add(ProjectDependency.fromNode(dependency));
+            }
+        }
 
         String outputDirectory = objectNode.getStringMemberOrDefault("outputDirectory", null);
 
         return new SmithyProjectJson(sources, imports, dependencies, outputDirectory);
+    }
+
+    private static List<String> getStringValues(ObjectNode objectNode, String memberName) {
+        List<String> values = new ArrayList<>();
+        Optional<ArrayNode> arrayNode = objectNode.getArrayMember(memberName);
+        if (arrayNode.isPresent()) {
+            for (StringNode stringNode : arrayNode.get().getElementsAs(StringNode.class)) {
+                values.add(stringNode.getValue());
+            }
+        }
+        return values;
     }
 
     /**

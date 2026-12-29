@@ -20,7 +20,6 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import java.util.stream.Collectors;
 import software.amazon.smithy.build.model.MavenConfig;
 import software.amazon.smithy.lsp.document.Document;
 import software.amazon.smithy.lsp.protocol.LspAdapter;
@@ -166,10 +165,7 @@ public final class Project {
      *  normalized and resolved against {@link #root()}.
      */
     public List<Path> sources() {
-        return config.sources().stream()
-                .map(root::resolve)
-                .map(Path::normalize)
-                .collect(Collectors.toList());
+        return resolvePaths(config.sources());
     }
 
     /**
@@ -178,10 +174,15 @@ public final class Project {
      *  normalized and resolved against {@link #root()}.
      */
     public List<Path> imports() {
-        return config.imports().stream()
-                .map(root::resolve)
-                .map(Path::normalize)
-                .collect(Collectors.toList());
+        return resolvePaths(config.imports());
+    }
+
+    private List<Path> resolvePaths(List<String> paths) {
+        List<Path> resolved = new ArrayList<>(paths.size());
+        for (String path : paths) {
+            resolved.add(root.resolve(path).normalize());
+        }
+        return resolved;
     }
 
     /**
