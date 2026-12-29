@@ -19,7 +19,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.logging.Logger;
-import java.util.stream.Collectors;
 import software.amazon.smithy.build.model.MavenConfig;
 import software.amazon.smithy.build.model.MavenRepository;
 import software.amazon.smithy.build.model.SmithyBuildConfig;
@@ -127,9 +126,9 @@ public final class SmithyBuildExtensions implements ToSmithyBuilder<SmithyBuildE
             List<MavenRepository> repositories = new ArrayList<>(maven.getRepositories());
             // Merge repositories from other extension, preferring those defined on MavenConfig.
             if (other.mavenConfig().getRepositories().isEmpty()) {
-                repositories.addAll(other.mavenRepositories.stream()
-                        .map(repo -> MavenRepository.builder().url(repo).build())
-                        .toList());
+                for (String repo : other.mavenRepositories) {
+                    repositories.add(MavenRepository.builder().url(repo).build());
+                }
             } else {
                 repositories.addAll(other.maven.getRepositories());
             }
@@ -154,10 +153,12 @@ public final class SmithyBuildExtensions implements ToSmithyBuilder<SmithyBuildE
             MavenConfig config = maven;
             // If repositories have not been set on current config, set from mavenRepositories.
             if (config.getRepositories().isEmpty()) {
+                List<MavenRepository> repositories = new ArrayList<>(mavenRepositories.size());
+                for (String repo : mavenRepositories) {
+                    repositories.add(MavenRepository.builder().url(repo).build());
+                }
                 config = config.toBuilder()
-                        .repositories(mavenRepositories.stream()
-                                .map(repo -> MavenRepository.builder().url(repo).build())
-                                .collect(Collectors.toList()))
+                        .repositories(repositories)
                         .build();
             }
 

@@ -6,7 +6,7 @@
 package software.amazon.smithy.lsp.project;
 
 import java.io.File;
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -53,14 +53,20 @@ public enum BuildFileType {
     /**
      * The filenames of all {@link BuildFileType}s.
      */
-    public static final List<String> ALL_FILENAMES = Arrays.stream(BuildFileType.values())
-            .map(BuildFileType::filename)
-            .toList();
+    public static final List<String> ALL_FILENAMES = allFilenames();
 
     private final String filename;
 
     BuildFileType(String filename) {
         this.filename = filename;
+    }
+
+    private static List<String> allFilenames() {
+        List<String> filenames = new ArrayList<>();
+        for (BuildFileType type : values()) {
+            filenames.add(type.filename);
+        }
+        return List.copyOf(filenames);
     }
 
     /**

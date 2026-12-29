@@ -6,9 +6,10 @@
 package software.amazon.smithy.lsp.language;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.function.Consumer;
-import java.util.stream.Stream;
+import java.util.function.Predicate;
 import org.eclipse.lsp4j.CompletionItem;
 import org.eclipse.lsp4j.CompletionItemKind;
 import org.eclipse.lsp4j.CompletionItemLabelDetails;
@@ -62,27 +63,39 @@ record ShapeCompleter(IdlPosition idlPosition, Model model, CompleterContext con
 
         Matcher matcher = new Matcher(context.matchToken(), toLabel, idlPosition.view().parseResult().namespace());
         Mapper mapper = new Mapper(context.insertRange(), toLabel, addItems, modifyItems);
-        return streamCandidates(candidates)
-                .filter(matcher::test)
-                .mapMulti(mapper::accept)
-                .toList();
+        List<CompletionItem> items = new ArrayList<>();
+        for (Shape shape : getCandidates(candidates)) {
+            if (matcher.test(shape)) {
+                mapper.accept(shape, items::add);
+            }
+        }
+        return items;
     }
 
-    private Stream<? extends Shape> streamCandidates(CompletionCandidates.Shapes candidates) {
+    private Collection<? extends Shape> getCandidates(CompletionCandidates.Shapes candidates) {
         return switch (candidates) {
-            case ANY_SHAPE -> model.shapes();
-            case STRING_SHAPES -> model.getStringShapes().stream();
-            case RESOURCE_SHAPES -> model.getResourceShapes().stream();
-            case OPERATION_SHAPES -> model.getOperationShapes().stream();
-            case ERROR_SHAPES -> model.getShapesWithTrait(ErrorTrait.class).stream();
-            case TRAITS -> model.getShapesWithTrait(TraitDefinition.class).stream();
-            case MIXINS -> model.getShapesWithTrait(MixinTrait.class).stream();
-            case MEMBER_TARGETABLE -> model.shapes()
-                    .filter(shape -> !shape.isMemberShape()
-                                     && !shape.hasTrait(TraitDefinition.ID)
-                                     && !shape.hasTrait(MixinTrait.ID));
-            case USE_TARGET -> model.shapes().filter(this::shouldImport);
+            case ANY_SHAPE -> model.toSet();
+            case STRING_SHAPES -> model.getStringShapes();
+            case RESOURCE_SHAPES -> model.getResourceShapes();
+            case OPERATION_SHAPES -> model.getOperationShapes();
+            case ERROR_SHAPES -> model.getShapesWithTrait(ErrorTrait.class);
+            case TRAITS -> model.getShapesWithTrait(TraitDefinition.class);
+            case MIXINS -> model.getShapesWithTrait(MixinTrait.class);
+            case MEMBER_TARGETABLE -> filterShapes(shape -> !shape.isMemberShape()
+                                                            && !shape.hasTrait(TraitDefinition.ID)
+                                                            && !shape.hasTrait(MixinTrait.ID));
+            case USE_TARGET -> filterShapes(this::shouldImport);
         };
+    }
+
+    private List<Shape> filterShapes(Predicate<Shape> predicate) {
+        List<Shape> shapes = new ArrayList<>();
+        for (Shape shape : model.toSet()) {
+            if (predicate.test(shape)) {
+                shapes.add(shape);
+            }
+        }
+        return shapes;
     }
 
     private boolean shouldImport(Shape shape) {

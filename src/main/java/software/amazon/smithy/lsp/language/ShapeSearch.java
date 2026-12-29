@@ -310,10 +310,12 @@ final class ShapeSearch {
             return foundResource;
         }
 
-        return findMixins(forResourceAndMixins.mixins(), view, model)
-                .stream()
-                .filter(shape -> shape.getAllMembers().containsKey(searchToken))
-                .findFirst();
+        for (Shape mixin : findMixins(forResourceAndMixins.mixins(), view, model)) {
+            if (mixin.getAllMembers().containsKey(searchToken)) {
+                return Optional.of(mixin);
+            }
+        }
+        return Optional.empty();
     }
 
     /**

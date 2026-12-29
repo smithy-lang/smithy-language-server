@@ -425,6 +425,10 @@ public final class Document {
             off = next + 1;
             ++matchCount;
         }
-        return indicies.stream().mapToInt(Integer::intValue).toArray();
+        int[] lineIndicies = new int[indicies.size()];
+        for (int i = 0; i < lineIndicies.length; i++) {
+            lineIndicies[i] = indicies.get(i);
+        }
+        return lineIndicies;
     }
 }

@@ -33,7 +33,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.logging.Logger;
-import java.util.stream.Collectors;
 import org.eclipse.lsp4j.ClientCapabilities;
 import org.eclipse.lsp4j.CodeAction;
 import org.eclipse.lsp4j.CodeActionOptions;
@@ -137,6 +136,7 @@ import software.amazon.smithy.lsp.project.SmithyFile;
 import software.amazon.smithy.lsp.protocol.LspAdapter;
 import software.amazon.smithy.lsp.syntax.StatementView;
 import software.amazon.smithy.lsp.syntax.Syntax;
+import software.amazon.smithy.model.Model;
 import software.amazon.smithy.model.loader.IdlTokenizer;
 import software.amazon.smithy.model.selector.Selector;
 import software.amazon.smithy.model.shapes.Shape;
@@ -415,11 +415,16 @@ public class SmithyLanguageServer implements
             return CompletableFuture.failedFuture(new ResponseErrorException(error));
         }
 
-        return completedFuture(state.getAllProjects().stream()
-                .flatMap(project -> project.modelResult().getResult().stream()
-                        .flatMap(model -> selector.select(model).stream())
-                        .map(shape -> toSelectedLocation(project, shape)))
-                .toList());
+        List<Location> locations = new ArrayList<>();
+        for (Project project : state.getAllProjects()) {
+            Optional<Model> model = project.modelResult().getResult();
+            if (model.isPresent()) {
+                for (Shape shape : selector.select(model.get())) {
+                    locations.add(toSelectedLocation(project, shape));
+                }
+            }
+        }
+        return completedFuture(locations);
     }
 
     // The shape's source location is just a point, so use the range of the shape or member name
@@ -450,11 +455,13 @@ public class SmithyLanguageServer implements
     public CompletableFuture<ServerStatus> serverStatus() {
         List<OpenProject> openProjects = new ArrayList<>();
         for (Project project : state.getAllProjects()) {
+            List<String> files = new ArrayList<>();
+            for (String path : project.getAllSmithyFilePaths()) {
+                files.add(LspAdapter.toUri(path));
+            }
             openProjects.add(new OpenProject(
                     LspAdapter.toUri(project.root().toString()),
-                    project.getAllSmithyFilePaths().stream()
-                            .map(LspAdapter::toUri)
-                            .toList(),
+                    files,
                     project.type() == Project.Type.DETACHED));
         }
         return completedFuture(new ServerStatus(openProjects));
@@ -859,10 +866,10 @@ public class SmithyLanguageServer implements
     public CompletableFuture<List<Either<Command, CodeAction>>> codeAction(CodeActionParams params) {
         ProjectAndFile projectAndFile = state.findProjectAndFile(params.getTextDocument().getUri());
         ProjectFile file = projectAndFile == null ? null : projectAndFile.file();
-        List<Either<Command, CodeAction>> versionCodeActions =
-                SmithyCodeActions.versionCodeActions(params, file).stream()
-                        .map(Either::<Command, CodeAction>forRight)
-                        .collect(Collectors.toList());
+        List<Either<Command, CodeAction>> versionCodeActions = new ArrayList<>();
+        for (CodeAction codeAction : SmithyCodeActions.versionCodeActions(params, file)) {
+            versionCodeActions.add(Either.forRight(codeAction));
+        }
         return completedFuture(versionCodeActions);
     }
 

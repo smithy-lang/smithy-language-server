@@ -45,6 +45,12 @@
     </module>
 
     <module name="TreeWalker">
+        <module name="RegexpSinglelineJava">
+            <property name="id" value="NoStreams"/>
+            <property name="format" value="\.(stream|parallelStream)\(|\bStream\.|\bCollectors\.|\bIntStream\."/>
+            <property name="ignoreComments" value="true"/>
+            <property name="message" value="Prefer loops over streams."/>
+        </module>
         <!-- Make comments and annotations available for the suppression comment filter. -->
         <module name="SuppressWarningsHolder"/>
         <module name="SuppressionCommentFilter"/>
@@ -54,6 +60,11 @@
         <module name="NoLineWrap"/>
         <module name="AvoidStarImport"/>
         <module name="IllegalImport"/> <!-- defaults to sun.* packages -->
+        <module name="IllegalImport">
+            <property name="id" value="NoStreamImports"/>
+            <property name="illegalPkgs" value="java.util.stream"/>
+            <message key="import.illegal" value="Prefer loops over streams: illegal import - {0}."/>
+        </module>
         <module name="RedundantImport"/>
         <module name="UnusedImports">
             <property name="processJavadoc" value="true"/>

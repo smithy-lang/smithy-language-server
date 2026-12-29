@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -234,12 +235,16 @@ public final class ServerState implements ManagedFiles {
             }
 
             LOGGER.finest("Initialized project at " + root);
-            List<Exception> errors = updatedProject.configEvents().stream()
-                    .filter(event -> event.getId().equals("DependencyResolver"))
-                    .map(ValidationEvent::getMessage)
-                    .distinct()
-                    .map(message -> (Exception) new RuntimeException(message))
-                    .toList();
+            Set<String> errorMessages = new LinkedHashSet<>();
+            for (ValidationEvent event : updatedProject.configEvents()) {
+                if (event.getId().equals("DependencyResolver")) {
+                    errorMessages.add(event.getMessage());
+                }
+            }
+            List<Exception> errors = new ArrayList<>(errorMessages.size());
+            for (String message : errorMessages) {
+                errors.add(new RuntimeException(message));
+            }
             if (errors.isEmpty()) {
                 dependencyResolutionFailures.remove(projectName);
             } else {

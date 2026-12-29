@@ -9,6 +9,7 @@
 * Fixed document symbols listing words from the later lines of a quoted string that spans multiple lines as shapes or members, unless another member follows that string on its last line without a comma, or another statement follows it on that line ([#259](https://github.com/smithy-lang/smithy-language-server/pull/259))
 * Fixed build files, like `smithy-build.json`, dropping or garbling a string that ends with an escaped backslash, like `"build\\"`, and sometimes the keys and values after it, which could leave model files out of the project ([#371](https://github.com/smithy-lang/smithy-language-server/pull/371))
 * Fixed a project whose Maven dependencies failed to resolve, for example because a repository wasn't reachable, staying without them until a build file was saved or the editor restarted. The project now loads again when one of its files is opened or saved, waiting 30 seconds after a failed attempt, and twice as long after each failed retry, up to 10 minutes ([#372](https://github.com/smithy-lang/smithy-language-server/pull/372))
+* Fixed completions for `namespace` in `metadata suppressions` and `severityOverrides`, and for `namespaces` in `metadata validators`, failing with an internal error when two Smithy files in the project or its dependencies have the same namespace ([#375](https://github.com/smithy-lang/smithy-language-server/pull/375))
 
 ## 0.11.3 (2026-12-28)
 

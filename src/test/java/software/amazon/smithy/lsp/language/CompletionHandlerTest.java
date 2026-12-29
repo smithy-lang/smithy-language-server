@@ -18,6 +18,7 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import org.eclipse.lsp4j.CompletionItem;
 import org.eclipse.lsp4j.CompletionParams;
@@ -110,6 +111,29 @@ public class CompletionHandlerTest {
         List<String> comps = getCompLabels(text);
 
         assertThat(comps, containsInAnyOrder("id", "reason"));
+    }
+
+    @Test
+    public void completesNamespaceSharedByMultipleFilesOnce() {
+        TextWithPositions text = TextWithPositions.from("""
+                $version: "2"
+                metadata suppressions = [{
+                    namespace: %
+                }]
+                namespace com.foo
+                """);
+        TestWorkspace workspace = TestWorkspace.builder()
+                .withSourceFile("main.smithy", text.text())
+                .withSourceFile("other.smithy", """
+                        $version: "2"
+                        namespace com.foo
+                        """)
+                .build();
+        List<String> comps = getCompItems(workspace, text.positions()).stream()
+                .map(CompletionItem::getLabel)
+                .toList();
+
+        assertThat(Collections.frequency(comps, "com.foo"), equalTo(1));
     }
 
     @Test
@@ -1142,7 +1166,10 @@ public class CompletionHandlerTest {
     }
 
     private static List<CompletionItem> getCompItems(String text, Position... positions) {
-        TestWorkspace workspace = TestWorkspace.singleModel(text);
+        return getCompItems(TestWorkspace.singleModel(text), positions);
+    }
+
+    private static List<CompletionItem> getCompItems(TestWorkspace workspace, Position... positions) {
         Project project = ProjectTest.load(workspace.getRoot());
         String uri = workspace.getUri("main.smithy");
         IdlFile smithyFile = (IdlFile) (SmithyFile) project.getProjectFile(uri);

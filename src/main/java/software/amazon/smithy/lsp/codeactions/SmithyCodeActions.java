@@ -18,8 +18,6 @@ package software.amazon.smithy.lsp.codeactions;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Optional;
-import java.util.function.Predicate;
 import org.eclipse.lsp4j.CodeAction;
 import org.eclipse.lsp4j.CodeActionParams;
 import org.eclipse.lsp4j.Diagnostic;
@@ -59,25 +57,39 @@ public final class SmithyCodeActions {
         ArrayList<CodeAction> actions = new ArrayList<>();
 
         String fileUri = params.getTextDocument().getUri();
-        boolean defineVersion = params.getContext().getDiagnostics().stream()
-                .anyMatch(diagnosticCodePredicate(SmithyDiagnostics.DEFINE_VERSION));
-        if (defineVersion) {
-            boolean hasShapeOrApply = !(file instanceof IdlFile idlFile) || idlFile.getParse().statements().stream()
-                    .anyMatch(s -> s instanceof Syntax.Statement.ShapeDef || s instanceof Syntax.Statement.Apply);
-            actions.add(DefineVersionCodeAction.build(fileUri, hasShapeOrApply));
+        boolean defineVersion = false;
+        Diagnostic updateVersionDiagnostic = null;
+        for (Diagnostic diagnostic : params.getContext().getDiagnostics()) {
+            if (hasCode(diagnostic, SmithyDiagnostics.DEFINE_VERSION)) {
+                defineVersion = true;
+            } else if (updateVersionDiagnostic == null && hasCode(diagnostic, SmithyDiagnostics.UPDATE_VERSION)) {
+                updateVersionDiagnostic = diagnostic;
+            }
         }
-        Optional<Diagnostic> updateVersionDiagnostic = params.getContext().getDiagnostics().stream()
-                .filter(diagnosticCodePredicate(SmithyDiagnostics.UPDATE_VERSION)).findFirst();
-        updateVersionDiagnostic.ifPresent(diagnostic -> actions.add(
-                UpdateVersionCodeAction.build(fileUri, diagnostic.getRange())));
-
+        if (defineVersion) {
+            actions.add(DefineVersionCodeAction.build(fileUri, hasShapeOrApply(file)));
+        }
+        if (updateVersionDiagnostic != null) {
+            actions.add(UpdateVersionCodeAction.build(fileUri, updateVersionDiagnostic.getRange()));
+        }
         return actions;
     }
 
-    private static Predicate<Diagnostic> diagnosticCodePredicate(String code) {
-        return d ->
-                d.getCode() != null
-                        && d.getCode().isLeft()
-                        && d.getCode().getLeft().equals(code);
+    private static boolean hasShapeOrApply(ProjectFile file) {
+        if (!(file instanceof IdlFile idlFile)) {
+            return true;
+        }
+        for (Syntax.Statement statement : idlFile.getParse().statements()) {
+            if (statement instanceof Syntax.Statement.ShapeDef || statement instanceof Syntax.Statement.Apply) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasCode(Diagnostic diagnostic, String code) {
+        return diagnostic.getCode() != null
+                && diagnostic.getCode().isLeft()
+                && diagnostic.getCode().getLeft().equals(code);
     }
 }
