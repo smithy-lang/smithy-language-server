@@ -349,6 +349,45 @@ public class DefinitionHandlerTest {
     }
 
     @Test
+    public void escapedStringIdRef() {
+        TextWithPositions text = TextWithPositions.from("""
+                $version: "2"
+                namespace com.foo
+                @trait
+                structure myTrait {
+                    @idRef
+                    ref: String
+                }
+                @myTrait(ref: "%com.foo#%F%\\%u006F%o")
+                structure A {}
+                @myTrait(ref: "com.foo#%F%\\%u006F%o$%bar")
+                structure B {}
+                @myTrait(ref: "c%\\%u006Fm.foo#%Foo")
+                structure C {}
+                @trait
+                @idRef
+                string ref
+                @ref("com.foo#F\\u006F%o")
+                structure D {}
+                @ref( "com.foo#F\\u006F%o" )
+                structure E {}
+                @ref("com.foo#F\\u006F%o$bar")
+                structure F {}
+                @ref( "com.foo#F\\u006F%o$bar" )
+                structure G {}
+                structure Foo {
+                    bar: String
+                }
+                """);
+        GetLocationsResult result = getLocations(text);
+        assertThat(result.locations, hasSize(17));
+        for (int i = 0; i < result.locations.size(); i++) {
+            String expected = i == 9 ? "bar: String" : "structure Foo";
+            assertIsShapeDef(result, result.locations.get(i), expected);
+        }
+    }
+
+    @Test
     public void commentInFileWithImports() {
         TextWithPositions text = TextWithPositions.from("""
                 $version: "2.0"

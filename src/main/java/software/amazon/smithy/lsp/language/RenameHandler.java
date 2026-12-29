@@ -31,7 +31,7 @@ public record RenameHandler(Project project, IdlFile idlFile) {
      */
     public Range prepare(PrepareRenameParams params) {
         var config = ReferencesHandler.Config.create(project, idlFile, params.getPosition());
-        return getRenameRange(config.id().range(), config.id().copyIdValue());
+        return getRenameRange(config.id().range(), idlFile.document().copyRange(config.id().range()));
     }
 
     /**

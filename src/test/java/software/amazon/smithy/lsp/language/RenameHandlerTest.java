@@ -1140,6 +1140,47 @@ public class RenameHandlerTest {
     }
 
     @Test
+    public void renameFromEscapedStringIdRef() {
+        var twp = TextWithPositions.from("""
+                $version: "2"
+                namespace com.foo
+                @trait
+                structure myTrait {
+                    @idRef
+                    ref: String
+                }
+                @myTrait(ref: "%com.foo#%F%\\%u006F%o")
+                structure A {}
+                @myTrait(ref: "com.foo#%F%\\%u006F%o$bar")
+                structure B {}
+                @myTrait(ref: "c%\\%u006Fm.foo#%Foo")
+                structure C {}
+                structure Foo {
+                    bar: String
+                }
+                """);
+        var result = getEdits("Bar", twp);
+        assertAllEditsMake(result, """
+                $version: "2"
+                namespace com.foo
+                @trait
+                structure myTrait {
+                    @idRef
+                    ref: String
+                }
+                @myTrait(ref: "com.foo#Bar")
+                structure A {}
+                @myTrait(ref: "com.foo#Bar$bar")
+                structure B {}
+                @myTrait(ref: "c\\u006Fm.foo#Bar")
+                structure C {}
+                structure Bar {
+                    bar: String
+                }
+                """);
+    }
+
+    @Test
     public void prepare() {
         var twp = TextWithPositions.from("""
                 $version: "2"
@@ -1197,6 +1238,59 @@ public class RenameHandlerTest {
         assertThat(rangeOnRelNameWithMember, equalTo(new Range(onRelNameWithMember, onRelNameWithMemberEnd)));
         assertThat(rangeOnTarget, equalTo(new Range(onTarget, onTargetEnd)));
         assertThat(rangeOnRelName, equalTo(new Range(onRelName, onRelNameEnd)));
+    }
+
+    @Test
+    public void prepareEscapedStringIdRef() {
+        // Each line has cursors, and markers for the start and end of the expected range.
+        var twp = TextWithPositions.from("""
+                $version: "2"
+                namespace com.foo
+                @trait
+                structure myTrait {
+                    @idRef
+                    ref: String
+                }
+                @myTrait(ref: "%com.foo#%F%\\u006Fo%")
+                structure A {}
+                @myTrait(ref: "com.foo#%F\\%u006Fo%$bar")
+                structure B {}
+                @myTrait(ref: "c%\\u006Fm.foo#%Foo%")
+                structure C {}
+                @trait
+                @idRef
+                string ref
+                @ref("com.foo#%F\\u006F%o%")
+                structure D {}
+                @ref( "com.foo#%F\\u006F%o%" )
+                structure E {}
+                @ref("com.foo#%F\\u006F%o%$bar")
+                structure F {}
+                @ref( "com.foo#%F\\u006F%o%$bar" )
+                structure G {}
+                structure Foo {
+                    bar: String
+                }
+                """);
+        var p = twp.positions();
+        TestWorkspace workspace = TestWorkspace.singleModel(twp.text());
+        Project project = ProjectTest.load(workspace.getRoot());
+        String uri = workspace.getUri("main.smithy");
+        IdlFile idlFile = (IdlFile) project.getProjectFile(uri);
+        RenameHandler handler = new RenameHandler(project, idlFile);
+
+        var cursors = List.of(p[0], p[1], p[2], p[4], p[5], p[7], p[8], p[11], p[14], p[17], p[20]);
+        var expected = List.of(
+                new Range(p[1], p[3]), new Range(p[1], p[3]), new Range(p[1], p[3]),
+                new Range(p[4], p[6]), new Range(p[4], p[6]),
+                new Range(p[8], p[9]), new Range(p[8], p[9]),
+                new Range(p[10], p[12]), new Range(p[13], p[15]),
+                new Range(p[16], p[18]), new Range(p[19], p[21]));
+        for (int i = 0; i < cursors.size(); i++) {
+            var range = handler.prepare(RequestBuilders.positionRequest()
+                    .uri(uri).position(cursors.get(i)).buildPrepareRename());
+            assertThat(range, equalTo(expected.get(i)));
+        }
     }
 
     @Test

@@ -236,15 +236,8 @@ final class References {
     private void addIdRef(Syntax.Node.Str id) {
         String value = id.stringValue();
         if (id.type() == Syntax.Node.Type.Str && value.indexOf('\\') >= 0) {
-            // Quoted values keep their escapes, like F\u006Fo for Foo.
-            String raw = value;
-            try {
-                value = Node.parse("\"" + value + "\"").expectStringNode().getValue();
-            } catch (ModelSyntaxException e) {
-                return;
-            }
-            // Ranges come from the raw text, so they can't split an escaped # or $.
-            if (!value.replaceAll("[^#$]", "").equals(raw.replaceAll("[^#$]", ""))) {
+            value = unescapeIdRef(value);
+            if (value == null) {
                 return;
             }
         }
@@ -255,6 +248,26 @@ final class References {
                 .isPresent()) {
             pendingRefs.add(id);
         }
+    }
+
+    /**
+     * @param raw The raw text of a quoted string
+     * @return The unescaped value of {@code raw}, or {@code null} if it can't be
+     *  unescaped or an escape produces a '#' or '$'
+     */
+    static String unescapeIdRef(String raw) {
+        // Quoted values keep their escapes, like F\u006Fo for Foo.
+        String value;
+        try {
+            value = Node.parse("\"" + raw + "\"").expectStringNode().getValue();
+        } catch (ModelSyntaxException e) {
+            return null;
+        }
+        // Ranges come from the raw text, so they can't split an escaped # or $.
+        if (!value.replaceAll("[^#$]", "").equals(raw.replaceAll("[^#$]", ""))) {
+            return null;
+        }
+        return value;
     }
 
     /**

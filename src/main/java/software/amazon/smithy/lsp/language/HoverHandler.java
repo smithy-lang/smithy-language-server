@@ -61,7 +61,7 @@ public final class HoverHandler {
      */
     public Hover handle(HoverParams params) {
         Position position = params.getPosition();
-        DocumentId id = smithyFile.document().copyDocumentId(position);
+        DocumentId id = ShapeSearch.copyDocumentId(smithyFile, position);
         if (id == null || id.idSlice().isEmpty()) {
             return EMPTY;
         }

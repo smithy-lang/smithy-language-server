@@ -122,6 +122,47 @@ public class HoverHandlerTest {
     }
 
     @Test
+    public void escapedStringIdRef() {
+        TextWithPositions text = TextWithPositions.from("""
+                $version: "2"
+                namespace com.foo
+                @trait
+                structure myTrait {
+                    @idRef
+                    ref: String
+                }
+                @myTrait(ref: "%com.foo#%F%\\%u006F%o")
+                structure A {}
+                @myTrait(ref: "com.foo#%F%\\%u006F%o$%bar")
+                structure B {}
+                @myTrait(ref: "c%\\%u006Fm.foo#%Foo")
+                structure C {}
+                @trait
+                @idRef
+                string ref
+                @ref("com.foo#F\\u006F%o")
+                structure D {}
+                @ref( "com.foo#F\\u006F%o" )
+                structure E {}
+                @ref("com.foo#F\\u006F%o$bar")
+                structure F {}
+                @ref( "com.foo#F\\u006F%o$bar" )
+                structure G {}
+                structure Foo {
+                    bar: String
+                }
+                """);
+        List<String> hovers = getHovers(text);
+
+        var foo = containsString("structure Foo");
+        assertThat(hovers, contains(
+                foo, foo, foo, foo, foo,
+                foo, foo, foo, foo, containsString("bar: String"),
+                foo, foo, foo,
+                foo, foo, foo, foo));
+    }
+
+    @Test
     public void selfShapeDefinition() {
         TextWithPositions text = TextWithPositions.from("""
                 $version: "2"
