@@ -678,7 +678,14 @@ public class SmithyLanguageServer implements
 
         Project project = projectAndFile.project();
         if (projectAndFile.file() instanceof BuildFile) {
-            reportProjectLoadErrors(state.tryInitProject(project.root()));
+            var root = project.root();
+            // An unresolved project's root is its build file. If the build file's directory is
+            // already a project root, for example of a project whose load failed, reload that project.
+            if (project.type() == Project.Type.UNRESOLVED
+                    && state.findProjectByRoot(root.getParent().toString()) != null) {
+                root = root.getParent();
+            }
+            reportProjectLoadErrors(state.tryInitProject(root));
             unregisterSmithyFileWatchers().thenRun(this::registerSmithyFileWatchers);
             sendFileDiagnosticsForManagedDocuments();
         } else if (state.shouldRetryDependencyResolution(project)) {
