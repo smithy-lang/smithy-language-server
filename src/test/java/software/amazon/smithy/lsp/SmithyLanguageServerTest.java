@@ -3543,6 +3543,286 @@ public class SmithyLanguageServerTest {
     }
 
     @Test
+    public void openFileWithEncodedUriJoinsProjectWhoseFirstLoadFailedWithUnsavedChangesWhenBuildFileIsFixed() throws Exception {
+        String mainModel = """
+                $version: "2"
+                namespace com.foo
+                structure Foo {
+                    bar: Bar
+                }
+                """;
+        TestWorkspace workspace = TestWorkspace.builder()
+                .withPath("project+1")
+                .withSourceDir(TestWorkspace.dir()
+                        .withPath("model")
+                        .withSourceFile("main.smithy", mainModel)
+                        .withSourceFile("types.smithy", """
+                                $version: "2"
+                                namespace com.foo
+                                string Bar
+                                """))
+                .withConfig(SmithyBuildConfig.builder()
+                        .version("1")
+                        .sources(List.of("model", "not-a-jar.jar"))
+                        .build())
+                .build();
+        workspace.addModel("not-a-jar.jar", "This file is not a zip archive.");
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        assertThat(server.getState().findProjectByRoot(workspace.getName()).type(), equalTo(Project.Type.EMPTY));
+
+        String uri = encodeLikeVsCode(workspace.getUri("model/main.smithy"));
+        server.didOpen(RequestBuilders.didOpen()
+                .uri(uri)
+                .text(mainModel)
+                .build());
+        assertManagedMatches(server, uri, Project.Type.DETACHED, uri);
+        server.didChange(RequestBuilders.didChange()
+                .uri(uri)
+                .range(LspAdapter.point(5, 0))
+                .text("string Baz\n")
+                .build());
+
+        workspace.updateConfig(workspace.getConfig().toBuilder()
+                .sources(List.of("model"))
+                .build());
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(encodeLikeVsCode(workspace.getUri("smithy-build.json")), FileChangeType.Changed)
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        // While the detached project is kept, the file is in two projects, and which one is
+        // found depends on the order of the projects map
+        assertThat(server.getState().findProjectByRoot(uri), nullValue());
+        assertManagedMatches(server, uri, Project.Type.NORMAL, workspace.getRoot());
+        assertThat(server.getState().findManaged(uri).project().modelResult().unwrap(), allOf(
+                hasShapeWithId("com.foo#Foo"),
+                hasShapeWithId("com.foo#Bar"),
+                hasShapeWithId("com.foo#Baz")
+        ));
+    }
+
+    @Test
+    public void openFileWithEncodedUriJoinsProjectWhenBuildFileIsCreated() throws Exception {
+        String model = """
+                $version: "2"
+                namespace com.foo
+                string Foo
+                """;
+        TestWorkspace workspace = TestWorkspace.emptyWithNoConfig("project+1");
+        workspace.addModel("main.smithy", model);
+        SmithyLanguageServer server = initFromRoot(workspace.getRoot());
+
+        String uri = encodeLikeVsCode(workspace.getUri("main.smithy"));
+        server.didOpen(RequestBuilders.didOpen()
+                .uri(uri)
+                .text(model)
+                .build());
+        assertManagedMatches(server, uri, Project.Type.DETACHED, uri);
+
+        workspace.updateConfig(SmithyBuildConfig.builder()
+                .version("1")
+                .sources(List.of("main.smithy"))
+                .build());
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(encodeLikeVsCode(workspace.getUri("smithy-build.json")), FileChangeType.Created)
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        assertThat(server.getState().findProjectByRoot(uri), nullValue());
+        assertManagedMatches(server, uri, Project.Type.NORMAL, workspace.getRoot());
+    }
+
+    @Test
+    public void reloadKeepsUnsavedChangesOfOpenFileWithEncodedUri() throws Exception {
+        String model = """
+                $version: "2"
+                namespace com.foo
+                string Foo
+                """;
+        TestWorkspace workspace = TestWorkspace.builder()
+                .withPath("project+1")
+                .withSourceFile("main.smithy", model)
+                .build();
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+
+        String uri = encodeLikeVsCode(workspace.getUri("main.smithy"));
+        server.didOpen(RequestBuilders.didOpen()
+                .uri(uri)
+                .text(model)
+                .build());
+        server.didChange(RequestBuilders.didChange()
+                .uri(uri)
+                .range(LspAdapter.point(3, 0))
+                .text("string Bar\n")
+                .build());
+        String buildFileUri = encodeLikeVsCode(workspace.getUri("smithy-build.json"));
+        server.didOpen(RequestBuilders.didOpen()
+                .uri(buildFileUri)
+                .text(workspace.readFile("smithy-build.json"))
+                .build());
+        Project project = server.getState().findProjectByRoot(workspace.getName());
+        server.didSave(RequestBuilders.didSave()
+                .uri(buildFileUri)
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        assertThat(server.getState().findProjectByRoot(workspace.getName()), not(sameInstance(project)));
+        assertThat(server.getState().getManagedDocument(uri).copyText(), equalTo(model + "string Bar\n"));
+        assertThat(server.getState().findManaged(uri).project().modelResult().unwrap(), allOf(
+                hasShapeWithId("com.foo#Foo"),
+                hasShapeWithId("com.foo#Bar")
+        ));
+    }
+
+    @Test
+    public void reloadUsesUnsavedChangesOfOpenBuildFileWithEncodedUri() throws Exception {
+        TestWorkspace workspace = TestWorkspace.builder()
+                .withPath("project+1")
+                .withSourceDir(TestWorkspace.dir().withPath("model"))
+                .build();
+        String model = """
+                $version: "2"
+                namespace com.foo
+                string Foo
+                """;
+        workspace.addModel("foo.smithy", model);
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+
+        String buildFileUri = encodeLikeVsCode(workspace.getUri("smithy-build.json"));
+        server.didOpen(RequestBuilders.didOpen()
+                .uri(buildFileUri)
+                .text(workspace.readFile("smithy-build.json"))
+                .build());
+        String unsavedBuildFile = """
+                {
+                    "version": "1.0",
+                    "sources": ["foo.smithy"]
+                }
+                """;
+        server.didChange(RequestBuilders.didChange()
+                .uri(buildFileUri)
+                .text(unsavedBuildFile)
+                .build());
+        String fooUri = encodeLikeVsCode(workspace.getUri("foo.smithy"));
+        server.didOpen(RequestBuilders.didOpen()
+                .uri(fooUri)
+                .text(model)
+                .build());
+        assertManagedMatches(server, fooUri, Project.Type.DETACHED, fooUri);
+
+        // Another build file of the project changes on disk, like after a git checkout
+        workspace.addModel(".smithy-project.json", "{}");
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(encodeLikeVsCode(workspace.getUri(".smithy-project.json")), FileChangeType.Created)
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        assertThat(server.getState().getManagedDocument(buildFileUri).copyText(), equalTo(unsavedBuildFile));
+        assertManagedMatches(server, fooUri, Project.Type.NORMAL, workspace.getRoot());
+    }
+
+    @Test
+    public void openingDetachedFileWithEncodedUriUsesItsUnsavedChanges() {
+        TestWorkspace workspace = TestWorkspace.emptyWithNoConfig("project+1");
+        workspace.addModel("main.smithy", """
+                $version: "2"
+                namespace com.foo
+                string Foo
+                """);
+        SmithyLanguageServer server = initFromRoot(workspace.getRoot());
+
+        String uri = encodeLikeVsCode(workspace.getUri("main.smithy"));
+        server.didOpen(RequestBuilders.didOpen()
+                .uri(uri)
+                .text("""
+                        $version: "2"
+                        namespace com.foo
+                        string Bar
+                        """)
+                .build());
+
+        assertManagedMatches(server, uri, Project.Type.DETACHED, uri);
+        assertThat(server.getState().findManaged(uri).project().modelResult(), hasValue(allOf(
+                hasShapeWithId("com.foo#Bar"),
+                not(hasShapeWithId("com.foo#Foo"))
+        )));
+    }
+
+    @Test
+    public void openFileWithEncodedUriBecomesDetachedWhenRemovedFromSources() throws Exception {
+        String model = """
+                $version: "2"
+                namespace com.foo
+                string Foo
+                """;
+        TestWorkspace workspace = TestWorkspace.builder()
+                .withPath("project+1")
+                .withSourceFile("main.smithy", model)
+                .build();
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+
+        String uri = encodeLikeVsCode(workspace.getUri("main.smithy"));
+        server.didOpen(RequestBuilders.didOpen()
+                .uri(uri)
+                .text(model)
+                .build());
+        server.didChange(RequestBuilders.didChange()
+                .uri(uri)
+                .range(LspAdapter.point(3, 0))
+                .text("string Bar\n")
+                .build());
+        workspace.updateConfig(workspace.getConfig().toBuilder()
+                .sources(List.of())
+                .build());
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(encodeLikeVsCode(workspace.getUri("smithy-build.json")), FileChangeType.Changed)
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+
+        assertManagedMatches(server, uri, Project.Type.DETACHED, uri);
+        assertThat(server.getState().findManaged(uri).project().modelResult(), hasValue(allOf(
+                hasShapeWithId("com.foo#Foo"),
+                hasShapeWithId("com.foo#Bar")
+        )));
+    }
+
+    @Test
+    public void openFileJoinsProjectWhenCreatedEventEncodesItsUriDifferently() {
+        TestWorkspace workspace = TestWorkspace.builder()
+                .withPath("project+1")
+                .withSourceDir(TestWorkspace.dir().withPath("model"))
+                .build();
+        SmithyLanguageServer server = initFromWorkspace(workspace);
+        String model = """
+                $version: "2"
+                namespace com.foo
+                string Foo
+                """;
+        workspace.addModel("model/main.smithy", model);
+
+        String uri = encodeLikeVsCode(workspace.getUri("model/main.smithy"));
+        server.didOpen(RequestBuilders.didOpen()
+                .uri(uri)
+                .text(model)
+                .build());
+        assertManagedMatches(server, uri, Project.Type.DETACHED, uri);
+        // Unlike didOpen, the event has the URI that Path.toUri gives
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(workspace.getUri("model/main.smithy"), FileChangeType.Created)
+                .build());
+
+        assertThat(server.getState().findProjectByRoot(uri), nullValue());
+        assertManagedMatches(server, uri, Project.Type.NORMAL, workspace.getRoot());
+    }
+
+    // Like VS Code, which percent-encodes characters that Path.toUri doesn't, such as "+",
+    // and the ":" of a Windows drive letter
+    private static String encodeLikeVsCode(String uri) {
+        String scheme = "file://";
+        return scheme + uri.substring(scheme.length()).replace(":", "%3A").replace("+", "%2B");
+    }
+
+    @Test
     public void testCustomServerOptions() {
         ServerOptions options = ServerOptions.builder()
                 .setMinimumSeverity(Severity.NOTE)

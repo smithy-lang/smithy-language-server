@@ -43,14 +43,14 @@ public final class ProjectLoader {
      */
     public static Project loadDetached(String uri, String text) {
         Document document = Document.of(text);
+        Path path = Paths.get(LspAdapter.toPath(uri));
         ManagedFiles managedFiles = (fileUri) -> {
-            if (uri.equals(fileUri)) {
+            if (path.toString().equals(LspAdapter.toPath(fileUri))) {
                 return document;
             }
             return null;
         };
 
-        Path path = Paths.get(LspAdapter.toPath(uri));
         ProjectConfig config = ProjectConfig.detachedConfig(path);
         LoadModelResult result = doLoad(managedFiles, config);
 
