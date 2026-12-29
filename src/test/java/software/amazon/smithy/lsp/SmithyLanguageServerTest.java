@@ -788,6 +788,147 @@ public class SmithyLanguageServerTest {
         }
     }
 
+    @Test
+    public void removingAWorkspaceFolderSupersedesPendingRebuildsOfItsFiles() throws Exception {
+        String modelA = safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                structure Foo {
+                    data: Blob = #hex "ab"
+                }
+                """);
+        String modelB = safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                string Bar
+                """);
+        TestWorkspace workspace = TestWorkspace.multipleModels(modelA, modelB);
+        StubClient client = new StubClient();
+        SmithyLanguageServer server = initFromWorkspace(workspace, client);
+        String uriA = workspace.getUri("model-0.smithy");
+        String uriB = workspace.getUri("model-1.smithy");
+        server.didOpen(new RequestBuilders.DidOpen().uri(uriA).text(modelA).build());
+        server.didOpen(new RequestBuilders.DidOpen().uri(uriB).text(modelB).build());
+
+        // Loading A throws on an odd number of hex digits, so B's change is lost with A's
+        server.didChange(new RequestBuilders.DidChange()
+                .uri(uriA)
+                .range(new RangeBuilder().startLine(4).startCharacter(24).endLine(4).endCharacter(24).build())
+                .text("c")
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+        server.getState().lifecycleTasks().waitForAllRebuilds();
+        server.didChange(new RequestBuilders.DidChange()
+                .uri(uriB)
+                .range(new RangeBuilder().startLine(4).startCharacter(0).endLine(4).endCharacter(0).build())
+                .text("\n")
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+        server.getState().lifecycleTasks().waitForAllRebuilds();
+
+        // Fixing A schedules a rebuild that would send A's and B's diagnostics. Before it runs, a
+        // watched file event composes a task onto the rebuild's task, so the removal cancels the
+        // composed task, not the rebuild's, and then the workspace folder is removed.
+        server.didChange(new RequestBuilders.DidChange()
+                .uri(uriA)
+                .range(new RangeBuilder().startLine(4).startCharacter(24).endLine(4).endCharacter(25).build())
+                .text("")
+                .build());
+        workspace.addModel("other.smithy", safeString("""
+                $version: "2.1"
+                namespace com.foo
+                """));
+        server.didChangeWatchedFiles(RequestBuilders.didChangeWatchedFiles()
+                .event(workspace.getUri("other.smithy"), FileChangeType.Created)
+                .build());
+        server.didChangeWorkspaceFolders(RequestBuilders.didChangeWorkspaceFolders()
+                .removed(workspace.getRoot().toUri().toString(), workspace.getName())
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+        // The removal cancels the rebuild's task, so wait for the rebuild itself
+        server.getState().lifecycleTasks().waitForAllRebuilds();
+
+        for (String uri : List.of(uriA, uriB)) {
+            assertThat(lastDiagnostics(client, uri),
+                    hasItem(diagnosticWithMessage(containsString("This file isn't attached to a project"))));
+        }
+    }
+
+    @Test
+    public void runningRebuildDoesNotSendDiagnosticsAfterTheWorkspaceFolderIsRemoved() throws Exception {
+        String modelA = safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                structure Foo {
+                    data: Blob = #hex "ab"
+                }
+                """);
+        String modelB = safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                string Bar
+                """);
+        String modelC = safeString("""
+                $version: "2.1"
+                namespace com.foo
+
+                string Baz
+                """);
+        TestWorkspace workspace = TestWorkspace.multipleModels(modelA, modelB, modelC);
+        BlockingClient client = new BlockingClient();
+        SmithyLanguageServer server = initFromWorkspace(workspace, client);
+        String uriA = workspace.getUri("model-0.smithy");
+        String uriB = workspace.getUri("model-1.smithy");
+        String uriC = workspace.getUri("model-2.smithy");
+        server.didOpen(new RequestBuilders.DidOpen().uri(uriA).text(modelA).build());
+        server.didOpen(new RequestBuilders.DidOpen().uri(uriB).text(modelB).build());
+        server.didOpen(new RequestBuilders.DidOpen().uri(uriC).text(modelC).build());
+
+        // Loading A throws on an odd number of hex digits, so B's and C's changes are lost with A's
+        server.didChange(new RequestBuilders.DidChange()
+                .uri(uriA)
+                .range(new RangeBuilder().startLine(4).startCharacter(24).endLine(4).endCharacter(24).build())
+                .text("c")
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+        server.getState().lifecycleTasks().waitForAllRebuilds();
+        for (String uri : List.of(uriB, uriC)) {
+            server.didChange(new RequestBuilders.DidChange()
+                    .uri(uri)
+                    .range(new RangeBuilder().startLine(4).startCharacter(0).endLine(4).endCharacter(0).build())
+                    .text("\n")
+                    .build());
+            server.getState().lifecycleTasks().waitForAllTasks();
+            server.getState().lifecycleTasks().waitForAllRebuilds();
+        }
+
+        // Saving A after fixing it rebuilds the project right away, and the rebuild sends B's and
+        // C's diagnostics, then A's. It's held at the first one while the workspace folder is removed.
+        client.blockNextPublish();
+        server.didChange(new RequestBuilders.DidChange()
+                .uri(uriA)
+                .range(new RangeBuilder().startLine(4).startCharacter(24).endLine(4).endCharacter(25).build())
+                .text("")
+                .build());
+        server.didSave(RequestBuilders.didSave().uri(uriA).build());
+        client.awaitBlocked();
+        server.didChangeWorkspaceFolders(RequestBuilders.didChangeWorkspaceFolders()
+                .removed(workspace.getRoot().toUri().toString(), workspace.getName())
+                .build());
+        server.getState().lifecycleTasks().waitForAllTasks();
+        client.release();
+        server.getState().lifecycleTasks().waitForAllRebuilds();
+
+        for (String uri : List.of(uriA, uriB, uriC)) {
+            assertThat(lastDiagnostics(client, uri),
+                    hasItem(diagnosticWithMessage(containsString("This file isn't attached to a project"))));
+        }
+    }
+
     // Holds the next publishDiagnostics, after recording it, until it's released
     private static final class BlockingClient extends StubClient {
         private final AtomicBoolean blockNext = new AtomicBoolean();

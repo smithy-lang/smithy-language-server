@@ -343,6 +343,15 @@ public final class ServerState implements ManagedFiles {
         }
 
         for (String projectName : projectsToRemove) {
+            // Like a reload, the removal supersedes pending tasks and rebuilds of the project's files
+            Project project = projects.get(projectName);
+            for (String uri : managedUris.values()) {
+                if (project.getProjectFile(uri) != null) {
+                    lifecycleTasks.cancelTask(uri);
+                    lifecycleTasks.startRebuild(uri);
+                }
+            }
+            lifecycleTasks.reload(projectName);
             removeProjectAndResolve(projectName);
         }
     }
