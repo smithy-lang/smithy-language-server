@@ -334,7 +334,10 @@ public final class ServerState implements ManagedFiles {
         // while iterating through it
         List<String> projectsToRemove = new ArrayList<>();
         for (var entry : projects.entrySet()) {
-            if (entry.getValue().type() == Project.Type.NORMAL && entry.getValue().root().startsWith(workspaceRoot)) {
+            Project.Type type = entry.getValue().type();
+            // An empty project is one whose load failed, and isn't tied to an open file
+            if ((type == Project.Type.NORMAL || type == Project.Type.EMPTY)
+                    && entry.getValue().root().startsWith(workspaceRoot)) {
                 projectsToRemove.add(entry.getKey());
             }
         }
