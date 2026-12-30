@@ -152,6 +152,10 @@ jobs:
             echo "latest=true" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::Skipping the extension tests, since VERSION $version isn't the latest release $latest"
+            {
+              echo "Skipping the extension tests, since VERSION $version isn't the latest release $latest."
+              echo "The tests start this build in place of the latest release, so they can't run until $version is released. This is expected on release PRs and on the push that merges one."
+            } >> "$GITHUB_STEP_SUMMARY"
             echo "latest=false" >> "$GITHUB_OUTPUT"
           fi
           {
@@ -160,7 +164,8 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   extension-test:
-    name: Extension tests (${{ matrix.os }})
+    # The name has no matrix values, since GitHub shows a skipped matrix job's name unevaluated.
+    name: Extension tests
     needs: [build-zips, extension-test-versions]
     if: needs.extension-test-versions.outputs.latest == 'true'
     runs-on: ${{ matrix.os }}
@@ -174,13 +179,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            platform: linux-x86_64
-          - os: macos-latest
-            platform: darwin-aarch64
-          - os: windows-latest
-            platform: windows-x86_64
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -216,7 +215,14 @@ jobs:
       # The extension starts an installed version without downloading it, so latest.release starts
       # this build.
       - name: Install the release zip as the latest release
-        run: python3 .github/scripts/smoke_test.py extract smithy-language-server-${{ matrix.platform }}.zip "$RUNNER_TEMP/smithy-vscode/.vscode-test/user-data/User/globalStorage/smithy.smithy-vscode-extension/language-server/$LSP_VERSION"
+        run: |
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) platform=linux-x86_64 ;;
+            macOS-ARM64) platform=darwin-aarch64 ;;
+            Windows-X64) platform=windows-x86_64 ;;
+            *) echo "::error::No release zip for $RUNNER_OS $RUNNER_ARCH"; exit 1 ;;
+          esac
+          python3 .github/scripts/smoke_test.py extract "smithy-language-server-$platform.zip" "$RUNNER_TEMP/smithy-vscode/.vscode-test/user-data/User/globalStorage/smithy.smithy-vscode-extension/language-server/$LSP_VERSION"
 
       - name: Run extension tests
         if: runner.os == 'Linux'
