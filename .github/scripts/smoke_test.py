@@ -3,6 +3,8 @@
     smoke_test.py layout ZIP...      Check each zip's name, layout, and the VERSION file.
     smoke_test.py launch ZIP         Extract the zip, start the server over stdio, and send
                                      initialize, hover, formatting, shutdown, and exit.
+    smoke_test.py extract ZIP DIR    Check the zip's layout and extract it into DIR, keeping
+                                     file modes, the way smithy-vscode installs it.
 """
 
 import json
@@ -200,9 +202,17 @@ def launch(zip_path, version):
 
 
 def main():
-    if len(sys.argv) < 3 or sys.argv[1] not in ("layout", "launch"):
+    if len(sys.argv) < 3 or sys.argv[1] not in ("layout", "launch", "extract"):
         fail(__doc__)
     version = read_version()
+    if sys.argv[1] == "extract":
+        if len(sys.argv) != 4:
+            fail("extract takes one zip and a directory")
+        zip_path, destination = Path(sys.argv[2]), Path(sys.argv[3])
+        check_layout(zip_path, version)
+        extract(zip_path, destination)
+        print(f"Extracted {zip_path.name} into {destination}")
+        return
     zips = [Path(arg) for arg in sys.argv[2:]]
     if sys.argv[1] == "layout":
         names = {path.name for path in zips}
