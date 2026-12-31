@@ -99,6 +99,13 @@ build/image/smithy-language-server-<platform>/bin/smithy-language-server
 An installation will be built for each platform, so just replace `<platform>`
 with the platform of your local machine.
 
+To build against a local build of [Smithy][smithy-repo], run
+`./gradlew publishToMavenLocal` in your Smithy checkout, then:
+
+```shell
+./gradlew build -PuseMavenLocal
+```
+
 ## Supported Project Layouts
 
 smithy-language-server works with standalone `.smithy` files, and projects
@@ -182,3 +189,4 @@ This project is licensed under the Apache-2.0 License.
 [maven-central]: https://central.sonatype.com/artifact/software.amazon.smithy/smithy-language-server
 [coursier]: https://get-coursier.io/
 [version-file]: https://github.com/smithy-lang/smithy-language-server/blob/main/VERSION
+[smithy-repo]: https://github.com/smithy-lang/smithy
